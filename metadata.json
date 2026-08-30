@@ -1,0 +1,8 @@
+{
+  "name": "Remix CarX Street Tool Management",
+  "description": "A comprehensive platform for managing CarX Street game profiles, including car injection, currency editing, and content unlocking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
