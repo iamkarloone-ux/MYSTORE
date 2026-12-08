@@ -1,3 +1,370 @@
+// Live-probed CarX Street 1.25.0 limits
+export const SOFT_CAP = 60_000_000;
+export const HARD_CAP = 15_000;
+export const XP_CAP = 93_060;
+export const SOFT_MAX = 50_000_000;
+export const HARD_MAX = 10_000;
+export const SOFT_TARGET_CAP = 2_000_000_000;
+export const HARD_TARGET_CAP = 999_999_999;
+export const SOFT_STEP = 55_000_000;
+export const HARD_STEP = 12_000;
+
+export function setMoney(
+  prof: any,
+  soft?: number | null,
+  hard?: number | null,
+  xp?: number | null,
+  cap = true
+) {
+  const out = JSON.parse(JSON.stringify(prof || {}));
+  if (!out.resources || typeof out.resources !== 'object') out.resources = {};
+  const res = out.resources;
+
+  const put = (name: string, value: number | null | undefined, limit: number) => {
+    if (value === undefined || value === null) return;
+    if (!res[name] || typeof res[name] !== 'object') res[name] = {};
+    res[name].amount = Math.trunc(Math.min(Math.max(0, value), limit));
+  };
+
+  put('soft', soft, cap ? SOFT_CAP : SOFT_TARGET_CAP);
+  put('hard', hard, cap ? HARD_CAP : HARD_TARGET_CAP);
+
+  if (xp !== undefined && xp !== null) {
+    if (!res.experience || typeof res.experience !== 'object') res.experience = {};
+    res.experience.amount = Math.trunc(Math.min(Math.max(0, xp), XP_CAP));
+    if (res.experience.award_index === undefined) res.experience.award_index = 49;
+  }
+
+  return out;
+}
+
+export function addMoney(
+  prof: any,
+  soft = 0,
+  hard = 0,
+  xp = 0,
+  firstSave = false
+) {
+  const out = JSON.parse(JSON.stringify(prof || {}));
+  if (!out.resources || typeof out.resources !== 'object') out.resources = {};
+  const res = out.resources;
+
+  const getAmount = (name: string) => {
+    const node = res[name];
+    return node && typeof node === 'object' ? Math.trunc(Number(node.amount) || 0) : 0;
+  };
+
+  const put = (name: string, value: number) => {
+    if (!res[name] || typeof res[name] !== 'object') res[name] = {};
+    res[name].amount = Math.trunc(Math.max(0, value));
+  };
+
+  const softCap = firstSave ? SOFT_CAP : SOFT_TARGET_CAP;
+  const hardCap = firstSave ? HARD_CAP : HARD_TARGET_CAP;
+
+  put('soft', Math.min(getAmount('soft') + Math.max(0, soft), softCap));
+  put('hard', Math.min(getAmount('hard') + Math.max(0, hard), hardCap));
+
+  if (xp > 0) {
+    put('experience', Math.min(getAmount('experience') + Math.max(0, xp), XP_CAP));
+    if (res.experience && typeof res.experience === 'object' && res.experience.award_index === undefined) {
+      res.experience.award_index = 49;
+    }
+  }
+
+  return out;
+}
+
+export function statisticalAlignSoft(prof: any) {
+  if (!prof || typeof prof !== 'object') return prof;
+  const soft = Math.trunc(Number(prof.resources?.soft?.amount) || 0);
+  if (soft > 0) {
+    if (!prof.statistics || typeof prof.statistics !== 'object') prof.statistics = {};
+    if (!prof.statistics.statistic_total_soft || typeof prof.statistics.statistic_total_soft !== 'object') {
+      prof.statistics.statistic_total_soft = {};
+    }
+    const existing = Math.trunc(Number(prof.statistics.statistic_total_soft.amount) || 0);
+    prof.statistics.statistic_total_soft.amount = Math.max(existing, soft);
+  }
+  return prof;
+}
+
+export function normalizeTimestamps(prof: any) {
+  if (!prof || typeof prof !== 'object') return prof;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const d = new Date(nowSec * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  prof.date_time = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+
+  const items = prof.cars?.items;
+  if (items && typeof items === 'object') {
+    for (const car of Object.values(items) as any[]) {
+      if (!car || typeof car !== 'object') continue;
+      const cr = car.consumed_resources;
+      if (!cr || typeof cr !== 'object') continue;
+      for (const [name, def] of [['gasoline', 40], ['nitro', 20]] as const) {
+        const node = cr[name];
+        if (node && typeof node === 'object') {
+          node.ts = nowSec;
+          node.amount = node.max_amount ?? def;
+        }
+      }
+    }
+  }
+  return prof;
+}
+
+export function stampCarBody(body: any, index = 0) {
+  const stamped = JSON.parse(JSON.stringify(body || {}));
+  if (!stamped.consumed_resources || typeof stamped.consumed_resources !== 'object') {
+    stamped.consumed_resources = {};
+  }
+  const cr = stamped.consumed_resources;
+  cr.statistic_drive_time = { amount: 7283.0 + (index % 7) * 113.0 };
+  cr.statistic_total_distance = { amount: 98332.0 + (index % 5) * 401.0 };
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [name, def] of [['gasoline', 40], ['nitro', 20]] as const) {
+    if (cr[name] && typeof cr[name] === 'object') {
+      cr[name].ts = nowSec;
+      cr[name].amount = cr[name].max_amount ?? def;
+    }
+  }
+  return stamped;
+}
+
+export function pruneCarLinks(prof: any) {
+  if (!prof || typeof prof !== 'object') return prof;
+  const items = prof.cars?.items || {};
+  const ids = new Set(Object.keys(items).map(String));
+
+  const link = prof.car_to_real_estate_slot;
+  if (link && typeof link === 'object' && Array.isArray(link.keys)) {
+    const ks: any[] = [];
+    const vs: any[] = [];
+    const vals = Array.isArray(link.values) ? link.values : [];
+    for (let i = 0; i < link.keys.length; i++) {
+      if (ids.has(String(link.keys[i]))) {
+        ks.push(link.keys[i]);
+        vs.push(vals[i]);
+      }
+    }
+    link.keys = ks;
+    link.values = vs;
+  }
+
+  const slots = prof.real_estate_slots;
+  if (slots && typeof slots === 'object') {
+    for (const node of Object.values(slots) as any[]) {
+      if (node && typeof node === 'object' && node.car_id !== undefined && node.car_id !== null) {
+        if (!ids.has(String(node.car_id))) {
+          delete node.car_id;
+        }
+      }
+    }
+  }
+  return prof;
+}
+
+export interface CarsStorage {
+  seed: number;
+  cars: Record<string, string>;
+  removed: string[];
+}
+
+export interface CarEntryInput {
+  model: string;
+  body: any;
+}
+
+export function unwrapProfilePayload(raw: any): {
+  profile: any;
+  bundledCars: Record<string, string>;
+  seed: number;
+  isBundle: boolean;
+} {
+  const looksLikeInnerRootProfile =
+    raw?.profile &&
+    typeof raw.profile === 'object' &&
+    !('nickname' in raw.profile) &&
+    Boolean(raw.profile.resources || raw.profile.cars || raw.profile.data_version !== undefined || raw.profile.real_estates || raw.cars?.cars);
+  const outerIsRootProfile = Boolean(
+    raw?.resources ||
+    raw?.format ||
+    raw?.cars?.items ||
+    raw?.data_version !== undefined ||
+    raw?.real_estates ||
+    typeof raw?.profile?.nickname === 'string'
+  );
+
+  if (raw && typeof raw === 'object' && raw.profile && typeof raw.profile === 'object' && looksLikeInnerRootProfile && !outerIsRootProfile) {
+    const rawCars = raw.cars?.cars || raw.cars;
+    const bundledCars: Record<string, string> = {};
+    if (rawCars && typeof rawCars === 'object' && !Array.isArray(rawCars)) {
+      for (const [k, v] of Object.entries(rawCars)) {
+        bundledCars[String(k)] = typeof v === 'string' ? v : JSON.stringify(v);
+      }
+    }
+    return {
+      profile: raw.profile,
+      bundledCars,
+      seed: Number(raw.cars?.seed ?? raw.profile?.cars?.seed ?? 0) || 0,
+      isBundle: true,
+    };
+  }
+  return {
+    profile: raw,
+    bundledCars: {},
+    seed: Number(raw?.cars?.seed ?? 0) || 0,
+    isBundle: false,
+  };
+}
+
+export function hasInlineCarBodies(prof: any): boolean {
+  const items = prof?.cars?.items;
+  if (!items || typeof items !== 'object') return false;
+  for (const val of Object.values(items)) {
+    if (val && typeof val === 'object' && Object.keys(val).some((k) => k !== '__desc_id')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function migrateInlineCarsToExternal(
+  prof: any,
+  storage?: CarsStorage | null
+): {
+  profile: any;
+  carsStorage: CarsStorage;
+  migrated: Array<{ cid: string; model: string }>;
+} {
+  const outProf = JSON.parse(JSON.stringify(prof || {}));
+  const outStorage: CarsStorage = {
+    seed: Number(storage?.seed ?? outProf?.cars?.seed ?? 0) || 0,
+    cars: { ...(storage?.cars || {}) },
+    removed: Array.isArray(storage?.removed) ? [...storage.removed] : [],
+  };
+
+  const items: Record<string, any> = {
+    ...((outProf.cars && typeof outProf.cars === 'object' ? outProf.cars.items : {}) || {}),
+  };
+
+  const migrated: Array<{ cid: string; model: string }> = [];
+  for (const [cid, val] of Object.entries(items)) {
+    if (!val || typeof val !== 'object') continue;
+    const model = String(val.__desc_id || '').trim();
+    if (!model) continue;
+
+    const isInline = Object.keys(val).some((k) => k !== '__desc_id');
+    if (isInline) {
+      if (!outStorage.cars[cid]) {
+        const stamped = stampCarBody(val, migrated.length);
+        if (!stamped.__desc_id) stamped.__desc_id = model;
+        outStorage.cars[cid] = JSON.stringify(stamped);
+        migrated.push({ cid, model });
+      }
+      items[cid] = { __desc_id: model };
+    }
+  }
+
+  outProf.cars = {
+    seed: Number(outStorage.seed) || 0,
+    external: true,
+    items,
+  };
+  outProf.data_version = Math.max(Number(outProf.data_version) || 0, 77);
+
+  return { profile: outProf, carsStorage: outStorage, migrated };
+}
+
+export function addCarsToExternalStorage(
+  prof: any,
+  storage: CarsStorage,
+  entries: CarEntryInput[],
+  options: { skipOwned?: boolean; maxOut?: boolean } = {}
+): {
+  profile: any;
+  carsStorage: CarsStorage;
+  added: Array<{ cid: string; model: string }>;
+  migrated: Array<{ cid: string; model: string }>;
+} {
+  const migratedResult = migrateInlineCarsToExternal(prof, storage);
+  const outProf = migratedResult.profile;
+  const outStorage = migratedResult.carsStorage;
+  const migrated = migratedResult.migrated;
+
+  const existingItems: Record<string, any> = {
+    ...((outProf.cars && typeof outProf.cars === 'object' ? outProf.cars.items : {}) || {}),
+  };
+
+  const owned = new Set<string>();
+  for (const val of Object.values(existingItems)) {
+    if (val && typeof val === 'object' && val.__desc_id) {
+      owned.add(String(val.__desc_id));
+    }
+  }
+
+  const allNums = [...Object.keys(existingItems), ...Object.keys(outStorage.cars)]
+    .filter((k) => /^\d+$/.test(k))
+    .map((k) => parseInt(k, 10));
+  let nxt = Math.max(999, ...allNums) + 1;
+
+  const added: Array<{ cid: string; model: string }> = [];
+  for (const entry of entries) {
+    const model = String(entry.model || entry.body?.__desc_id || '').trim();
+    if (!model || !entry.body) continue;
+    if (options.skipOwned && owned.has(model)) continue;
+
+    const cid = String(nxt);
+    nxt++;
+
+    const carBody = stampCarBody(entry.body, added.length);
+    if (!carBody.__desc_id) carBody.__desc_id = model;
+    if (options.maxOut) {
+      maxOutCar(carBody);
+    }
+
+    outStorage.cars[cid] = JSON.stringify(carBody);
+    existingItems[cid] = { __desc_id: model };
+    owned.add(model);
+    added.push({ cid, model });
+  }
+
+  outProf.cars = {
+    seed: Number(outStorage.seed) || 0,
+    external: true,
+    items: existingItems,
+  };
+  outProf.data_version = Math.max(Number(outProf.data_version) || 0, 77);
+
+  if (!outProf.car_models || typeof outProf.car_models !== 'object') {
+    outProf.car_models = { keys: [], values: [] };
+  }
+  const cmKeys: string[] = Array.isArray(outProf.car_models.keys) ? [...outProf.car_models.keys] : [];
+  const cmValues: number[] = Array.isArray(outProf.car_models.values) ? [...outProf.car_models.values] : [];
+  while (cmValues.length < cmKeys.length) cmValues.push(0);
+
+  for (const { model } of added) {
+    const idx = cmKeys.indexOf(model);
+    if (idx >= 0) {
+      cmValues[idx] = (Number(cmValues[idx]) || 0) + 1;
+    } else {
+      cmKeys.push(model);
+      cmValues.push(1);
+    }
+  }
+  outProf.car_models.keys = cmKeys;
+  outProf.car_models.values = cmValues;
+
+  const validIds = Object.keys(existingItems);
+  const currentCar = String(outProf.current_car_id || '');
+  if (validIds.length > 0 && (!currentCar || !validIds.includes(currentCar))) {
+    outProf.current_car_id = validIds[0];
+  }
+
+  return { profile: outProf, carsStorage: outStorage, added, migrated };
+}
+
 export function updateResources(profile: any, soft?: number, hard?: number, xp?: number) {
   if (!profile.resources) profile.resources = {};
 
@@ -62,16 +429,27 @@ export function maxOutCar(carBlock: any) {
 }
 
 export function unlockMaps(profile: any) {
-  if (!profile.game_world_parts) profile.game_world_parts = {};
+  if (!profile.game_world_parts || typeof profile.game_world_parts !== 'object') {
+    profile.game_world_parts = {};
+  }
   const regions = ["industrial", "midtown", "suburb", "port", "mountain", "sunset"];
   for (const r of regions) {
-    if (!profile.game_world_parts[r]) profile.game_world_parts[r] = {};
+    if (!profile.game_world_parts[r] || typeof profile.game_world_parts[r] !== 'object') {
+      profile.game_world_parts[r] = {};
+    }
     profile.game_world_parts[r].unlocked = true;
   }
+  for (const key of Object.keys(profile.game_world_parts)) {
+    const node = profile.game_world_parts[key];
+    if (node && typeof node === 'object') {
+      node.unlocked = true;
+    }
+  }
+  profile.data_version = Math.max(Number(profile.data_version) || 0, 77);
 }
 
 export function unlockApartments(profile: any) {
-  const apartments = [
+  const apartments = new Set<string>([
     "apartment_01", "apartment_51", "apartment_95", "apartment_industrial_SP", "apartment_midtown_SP", "apartment_midtown2_SP", "apartment_midtown3_SP", 
     "Industrial_apartment_1", "Industrial_apartment_2", "Industrial_apartment_3", "Industrial_apartment_4", "Industrial_apartment_5", "Industrial_apartment_6", 
     "Midtown_apartment_1", "Midtown_apartment_2", "Midtown_apartment_3", "Midtown_apartment_4", "Midtown_apartment_5", "Midtown_apartment_6", "Midtown_apartment_7", 
@@ -80,10 +458,23 @@ export function unlockApartments(profile: any) {
     "Mountain_apartment_11", "Mountain_apartment_13", "Mountain_apartment_14", "Mountain_apartment_15", "Mountain_apartment_16", "Mountain_apartment_17", "Mountain_apartment_18", 
     "Mountain_apartment_19", "Prigorod_apartment_1", "Prigorod_apartment_2", "Prigorod_apartment_3", "Prigorod_apartment_4", "Prigorod_apartment_5", "Prigorod_apartment_6", 
     "Prigorod_apartment_7", "Speedway_apartment_1", "Speedway_apartment_2", "Speedway_apartment_3"
-  ];
-  if (!profile.real_estates) profile.real_estates = {};
+  ]);
+  const slots = profile.real_estate_slots;
+  if (slots && typeof slots === 'object') {
+    for (const slotKey of Object.keys(slots)) {
+      const idx = slotKey.lastIndexOf('_slot_');
+      if (idx > 0) {
+        apartments.add(slotKey.slice(0, idx));
+      }
+    }
+  }
+  if (!profile.real_estates || typeof profile.real_estates !== 'object') {
+    profile.real_estates = {};
+  }
   for (const apt of apartments) {
-    if (!profile.real_estates[apt]) profile.real_estates[apt] = {};
+    if (!profile.real_estates[apt] || typeof profile.real_estates[apt] !== 'object') {
+      profile.real_estates[apt] = {};
+    }
     profile.real_estates[apt].is_bought = true;
   }
 }
@@ -135,24 +526,73 @@ export function injectEliteInventory(profile: any) {
   }
 }
 
-export function unlockCosmetics(profile: any, cosmeticKeys: string[]) {
-  if (!profile.battle_pass_event_rewards) profile.battle_pass_event_rewards = {};
-  if (!profile.battle_pass_event_rewards.keys) profile.battle_pass_event_rewards.keys = [];
-  
-  const existingKeys = new Set(profile.battle_pass_event_rewards.keys);
-  for (const key of cosmeticKeys) {
-    existingKeys.add(key);
-  }
-  profile.battle_pass_event_rewards.keys = Array.from(existingKeys);
+export type CosmeticUnlockMode = 'all' | 'plate' | 'profile_cosmetics' | 'emoji';
 
-  // Also add to customizations for immediate use
-  if (!profile.profile_customization_set) profile.profile_customization_set = {};
-  for (const key of cosmeticKeys) {
-    const baseKey = key.replace('unlock_', '');
-    if (!profile.profile_customization_set[baseKey]) {
-      profile.profile_customization_set[baseKey] = {};
+export function unlockCosmetics(
+  profile: any,
+  cosmeticKeys: string[],
+  mode: CosmeticUnlockMode = 'all'
+) {
+  if (!profile.battle_pass_event_rewards || typeof profile.battle_pass_event_rewards !== 'object' || Array.isArray(profile.battle_pass_event_rewards)) {
+    profile.battle_pass_event_rewards = { keys: [] };
+  }
+  if (!Array.isArray(profile.battle_pass_event_rewards.keys)) {
+    profile.battle_pass_event_rewards.keys = [];
+  }
+
+  const existingKeys = new Set<string>(
+    profile.battle_pass_event_rewards.keys.map((k: any) => String(k || '').trim()).filter(Boolean)
+  );
+  const normalizedBaseKeys: string[] = [];
+
+  for (const rawKey of cosmeticKeys) {
+    const key = String(rawKey || '').trim();
+    if (!key) continue;
+    const baseKey = key.startsWith('unlock_') ? key.slice(7) : key;
+    const battlePassKey = key.startsWith('unlock_') ? key : `unlock_${baseKey}`;
+    existingKeys.add(battlePassKey);
+    normalizedBaseKeys.push(baseKey);
+  }
+  if (mode === 'emoji') {
+    for (const stdKey of ['unlock_emoji_1', 'unlock_emoji_2', 'unlock_emoji_3', 'unlock_emoji_4']) {
+      existingKeys.add(stdKey);
     }
   }
+  profile.battle_pass_event_rewards.keys = Array.from(existingKeys).sort();
+
+  if (mode === 'profile_cosmetics' || mode === 'all') {
+    if (!profile.profile_customization_set || typeof profile.profile_customization_set !== 'object' || Array.isArray(profile.profile_customization_set)) {
+      profile.profile_customization_set = {};
+    }
+    for (const baseKey of normalizedBaseKeys) {
+      if (!baseKey) continue;
+      if (
+        baseKey.startsWith('avatar_') ||
+        baseKey.startsWith('banner_') ||
+        baseKey.startsWith('frame_') ||
+        (mode === 'profile_cosmetics' &&
+          !baseKey.startsWith('numberplate') &&
+          !baseKey.startsWith('plate_') &&
+          !baseKey.startsWith('emoji_') &&
+          !baseKey.startsWith('wheel_rim'))
+      ) {
+        if (!profile.profile_customization_set[baseKey] || typeof profile.profile_customization_set[baseKey] !== 'object') {
+          profile.profile_customization_set[baseKey] = {};
+        }
+      }
+    }
+  }
+
+  if (mode === 'emoji') {
+    // Only the four standard emoji slots: unknown emoji ids break the environment initializer on load.
+    profile.emoji = {
+      keys: ['0', '1', '2', '3'],
+      values: ['emoji_1', 'emoji_2', 'emoji_3', 'emoji_4'],
+    };
+  }
+
+  profile.data_version = Math.max(Number(profile.data_version) || 0, 77);
+  return profile;
 }
 
 export function resetDeliveryCooldowns(profile: any) {
@@ -166,11 +606,23 @@ export function resetDeliveryCooldowns(profile: any) {
 export interface ProfileRepairResult {
   wasRepaired: boolean;
   actionsTaken: string[];
+  carsStorage: CarsStorage;
+  carsToPush: Array<{ cid: string; model: string }>;
 }
 
-export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
+export function repairProfileAndNoMapsBug(
+  profile: any,
+  carsStorage?: CarsStorage | null
+): ProfileRepairResult {
+  const outStorage: CarsStorage = {
+    seed: Number(carsStorage?.seed ?? profile?.cars?.seed ?? 0) || 0,
+    cars: { ...(carsStorage?.cars || {}) },
+    removed: Array.isArray(carsStorage?.removed) ? [...carsStorage.removed] : [],
+  };
+  const carsToPush: Array<{ cid: string; model: string }> = [];
+
   if (!profile || typeof profile !== 'object') {
-    return { wasRepaired: false, actionsTaken: [] };
+    return { wasRepaired: false, actionsTaken: [], carsStorage: outStorage, carsToPush };
   }
 
   const actionsTaken: string[] = [];
@@ -198,16 +650,159 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
     }
   }
 
-  // 2. Ensure cars.items exists
+  // 2. Ensure cars.items exists & reconcile inline vs v77 external car code blocks
   if (!profile.cars.items || typeof profile.cars.items !== 'object' || Array.isArray(profile.cars.items)) {
     profile.cars.items = {};
     repaired = true;
     actionsTaken.push(`Initialized missing 'cars.items'`);
   }
 
-  // 3. Fix invalid location_id (apartment not bought or unowned save point)
+  const carItems = profile.cars.items;
+  let migratedInlineCount = 0;
+  for (const [cid, item] of Object.entries<any>(carItems)) {
+    if (!item || typeof item !== 'object') continue;
+    const isInline = Object.keys(item).some((k) => k !== '__desc_id');
+    if (isInline && (profile.cars.external === true || Object.keys(outStorage.cars).length > 0 || (Number(profile.data_version) || 0) >= 77)) {
+      const model = String(item.__desc_id || '').trim();
+      if (model) {
+        if (!outStorage.cars[cid]) {
+          const stamped = stampCarBody(item, migratedInlineCount);
+          if (!stamped.__desc_id) stamped.__desc_id = model;
+          outStorage.cars[cid] = JSON.stringify(stamped);
+          carsToPush.push({ cid, model });
+        }
+        carItems[cid] = { __desc_id: model };
+        migratedInlineCount++;
+      }
+    }
+  }
+  if (migratedInlineCount > 0) {
+    profile.cars.external = true;
+    profile.data_version = Math.max(Number(profile.data_version) || 0, 77);
+    repaired = true;
+    actionsTaken.push(`Migrated ${migratedInlineCount} legacy inline car block(s) to v77 external storage`);
+  }
+
+  // If external /profiles/cars contains cars missing from profile.cars.items, restore their model stubs
+  if (Object.keys(outStorage.cars).length > 0) {
+    let restoredStubCount = 0;
+    for (const [cid, bodyStr] of Object.entries(outStorage.cars)) {
+      if (!carItems[cid]) {
+        try {
+          const parsed = JSON.parse(bodyStr);
+          const model = String(parsed?.__desc_id || '').trim();
+          if (model) {
+            carItems[cid] = { __desc_id: model };
+            restoredStubCount++;
+          }
+        } catch (_) {}
+      }
+    }
+    if (restoredStubCount > 0) {
+      profile.cars.external = true;
+      repaired = true;
+      actionsTaken.push(`Re-linked ${restoredStubCount} external car block(s) into profile 'cars.items'`);
+    }
+  }
+
+  // Normalize standard emoji slots (prevents CarX 1.25.0+ Initializing user hang on unknown/malformed emoji IDs)
+  const stdEmojis = ['emoji_1', 'emoji_2', 'emoji_3', 'emoji_4'];
+  const curEmojiKeys = Array.isArray(profile.emoji?.keys) ? profile.emoji.keys.map(String) : [];
+  const curEmojiVals = Array.isArray(profile.emoji?.values) ? profile.emoji.values.map(String) : [];
+  const hasInvalidEmoji =
+    !profile.emoji ||
+    curEmojiKeys.length !== 4 ||
+    curEmojiVals.length !== 4 ||
+    curEmojiVals.some((v: string) => !stdEmojis.includes(v));
+  if (hasInvalidEmoji) {
+    profile.emoji = {
+      keys: ['0', '1', '2', '3'],
+      values: [...stdEmojis],
+    };
+    repaired = true;
+    actionsTaken.push(`Normalized 'emoji' slots to standard values`);
+  }
+
+  // Sanitize profile_customization_set & equipped profile cosmetics (prevents Initializing user hang on bad/missing cosmetic IDs)
+  if (profile.profile_customization_set && typeof profile.profile_customization_set === 'object' && !Array.isArray(profile.profile_customization_set)) {
+    let removedCos = 0;
+    for (const [k, v] of Object.entries(profile.profile_customization_set)) {
+      if (
+        !k ||
+        k.startsWith('unlock_') ||
+        k.startsWith('emoji_') ||
+        k.startsWith('numberplate') ||
+        k.startsWith('plate_') ||
+        !v ||
+        typeof v !== 'object' ||
+        Array.isArray(v)
+      ) {
+        delete profile.profile_customization_set[k];
+        removedCos++;
+      }
+    }
+    if (removedCos > 0) {
+      repaired = true;
+      actionsTaken.push(`Removed ${removedCos} invalid entry(s) in 'profile_customization_set'`);
+    }
+  } else {
+    profile.profile_customization_set = {};
+  }
+
+  if (!profile.profile || typeof profile.profile !== 'object' || Array.isArray(profile.profile)) {
+    profile.profile = {
+      nickname: 'Player',
+      avatar: 'avatar_default',
+      banner: 'banner_default',
+      frame: 'frame_default',
+      favorite_achievents: {},
+    };
+    repaired = true;
+    actionsTaken.push(`Initialized missing 'profile' card metadata`);
+  } else {
+    if (!profile.profile.favorite_achievents || typeof profile.profile.favorite_achievents !== 'object' || Array.isArray(profile.profile.favorite_achievents)) {
+      profile.profile.favorite_achievents = {};
+      repaired = true;
+    }
+    const ownedCosmetics = new Set(Object.keys(profile.profile_customization_set || {}));
+    for (const [slot, defVal] of [
+      ['avatar', 'avatar_default'],
+      ['banner', 'banner_default'],
+      ['frame', 'frame_default'],
+    ] as const) {
+      const val = typeof profile.profile[slot] === 'string' ? profile.profile[slot].trim() : '';
+      if (!val || (val !== defVal && !ownedCosmetics.has(val))) {
+        profile.profile[slot] = defVal;
+        repaired = true;
+        actionsTaken.push(`Reset unowned/invalid equipped '${slot}' (${val || 'empty'}) to '${defVal}'`);
+      }
+    }
+  }
+
+  // Ensure battle_pass_event_rewards.keys is a valid deduped string array (old v76 saves may have `{}`)
+  if (!profile.battle_pass_event_rewards || typeof profile.battle_pass_event_rewards !== 'object' || Array.isArray(profile.battle_pass_event_rewards)) {
+    profile.battle_pass_event_rewards = { keys: [] };
+    repaired = true;
+  } else if (!Array.isArray(profile.battle_pass_event_rewards.keys)) {
+    profile.battle_pass_event_rewards.keys = [];
+    repaired = true;
+  } else {
+    profile.battle_pass_event_rewards.keys = Array.from(
+      new Set(profile.battle_pass_event_rewards.keys.map((k: any) => String(k || '').trim()).filter(Boolean))
+    );
+  }
+
+  if (!profile.owned_styling_vinyls_categories || typeof profile.owned_styling_vinyls_categories !== 'object' || Array.isArray(profile.owned_styling_vinyls_categories)) {
+    profile.owned_styling_vinyls_categories = {};
+  }
+
+  // 3. Fix missing or invalid location_id (empty, apartment not bought, or unowned save point)
   const locId = profile.location_id;
-  if (locId && typeof locId === 'string') {
+  if (!locId || typeof locId !== 'string' || !locId.trim()) {
+    profile.location_id = 'gas_station_0';
+    repaired = true;
+    actionsTaken.push(`Set default spawn point 'gas_station_0' for missing 'location_id'`);
+  } else {
     const isApartment = locId.toLowerCase().includes('apartment');
     const isRealEstate = profile.real_estates && locId in profile.real_estates;
     if (isApartment || isRealEstate) {
@@ -221,17 +816,19 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
   }
 
   // 4. Existing car IDs set
-  const carItems = profile.cars?.items || {};
   const existingCarIds = new Set(Object.keys(carItems));
 
-  // 5. Correct current_car_id if invalid or pointing to non-existent car
-  const currentCar = profile.current_car_id ? String(profile.current_car_id) : '';
+  // 5. Correct current_car_id if invalid, numeric, or pointing to non-existent car
+  const currentCar = profile.current_car_id !== undefined && profile.current_car_id !== null ? String(profile.current_car_id).trim() : '';
   if (existingCarIds.size > 0) {
     if (!currentCar || !existingCarIds.has(currentCar)) {
       const fallbackCar = Array.from(existingCarIds)[0];
       profile.current_car_id = String(fallbackCar);
       repaired = true;
       actionsTaken.push(`Corrected 'current_car_id' to '${fallbackCar}' (was '${currentCar || 'empty'}')`);
+    } else if (profile.current_car_id !== currentCar) {
+      profile.current_car_id = currentCar;
+      repaired = true;
     }
   } else {
     if (currentCar !== '') {
@@ -241,7 +838,15 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
     }
   }
 
-  // 6. Repair cross-references (orphan car references)
+  // 6. Repair cross-references (orphan car references & unbought apartment slots)
+  const isSlotBought = (slotKey: string): boolean => {
+    const m = String(slotKey || '').match(/^(.+)_slot_\d+$/i);
+    if (!m) return true;
+    const aptKey = m[1];
+    const estate = profile.real_estates?.[aptKey];
+    return Boolean(estate && typeof estate === 'object' && estate.is_bought);
+  };
+
   // 6a. car_to_club
   if (profile.car_to_club && typeof profile.car_to_club === 'object') {
     const keys = profile.car_to_club.keys;
@@ -251,9 +856,9 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
       const newValues: any[] = [];
       let removedClubCars = 0;
       for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
+        const k = String(keys[i]);
         const v = values[i];
-        if (existingCarIds.has(String(k))) {
+        if (existingCarIds.has(k)) {
           newKeys.push(k);
           newValues.push(v);
         } else {
@@ -270,17 +875,23 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
   }
 
   // 6b. car_to_real_estate_slot
-  if (profile.car_to_real_estate_slot && typeof profile.car_to_real_estate_slot === 'object') {
+  if (!profile.car_to_real_estate_slot || typeof profile.car_to_real_estate_slot !== 'object' || Array.isArray(profile.car_to_real_estate_slot)) {
+    profile.car_to_real_estate_slot = { keys: [], values: [] };
+    repaired = true;
+  } else {
     const keys = profile.car_to_real_estate_slot.keys;
     const values = profile.car_to_real_estate_slot.values;
-    if (Array.isArray(keys) && Array.isArray(values)) {
+    if (!Array.isArray(keys) || !Array.isArray(values)) {
+      profile.car_to_real_estate_slot = { keys: [], values: [] };
+      repaired = true;
+    } else {
       const newKeys: any[] = [];
       const newValues: any[] = [];
       let removedSlotCars = 0;
       for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
+        const k = String(keys[i]);
         const v = values[i];
-        if (existingCarIds.has(String(k))) {
+        if (existingCarIds.has(k) && isSlotBought(String(v || ''))) {
           newKeys.push(k);
           newValues.push(v);
         } else {
@@ -291,18 +902,18 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
         profile.car_to_real_estate_slot.keys = newKeys;
         profile.car_to_real_estate_slot.values = newValues;
         repaired = true;
-        actionsTaken.push(`Removed ${removedSlotCars} orphan car reference(s) in 'car_to_real_estate_slot'`);
+        actionsTaken.push(`Removed ${removedSlotCars} invalid car reference(s) in 'car_to_real_estate_slot'`);
       }
     }
   }
 
-  // 6c. real_estate_slots (remove car_id if car doesn't exist)
+  // 6c. real_estate_slots (remove car_id if car doesn't exist or apartment isn't bought)
   if (profile.real_estate_slots && typeof profile.real_estate_slots === 'object') {
     let removedSlotCarIds = 0;
-    for (const [, slotData] of Object.entries(profile.real_estate_slots)) {
+    for (const [slotKey, slotData] of Object.entries(profile.real_estate_slots)) {
       if (slotData && typeof slotData === 'object' && 'car_id' in slotData) {
         const carId = String((slotData as any).car_id);
-        if (!existingCarIds.has(carId)) {
+        if (!existingCarIds.has(carId) || !isSlotBought(slotKey)) {
           delete (slotData as any).car_id;
           removedSlotCarIds++;
         }
@@ -314,85 +925,134 @@ export function repairProfileAndNoMapsBug(profile: any): ProfileRepairResult {
     }
   }
 
-  return { wasRepaired: repaired, actionsTaken };
+  return { wasRepaired: repaired, actionsTaken, carsStorage: outStorage, carsToPush };
 }
 
-export function removeCarStylingParts(profile: any, targetCarId?: string, partKeys?: string[]): { removedCount: number; carsModifiedCount: number } {
-  if (!profile || typeof profile !== 'object') return { removedCount: 0, carsModifiedCount: 0 };
-  if (!profile.cars || typeof profile.cars !== 'object') return { removedCount: 0, carsModifiedCount: 0 };
-  if (!profile.cars.items || typeof profile.cars.items !== 'object') return { removedCount: 0, carsModifiedCount: 0 };
+function stripStylingPartsFromCarObject(car: any, partKeys?: string[]): number {
+  if (!car || typeof car !== 'object') return 0;
+  const tuning = car.tuning;
+  if (!tuning?.cells) return 0;
 
-  const items = profile.cars.items;
-  let targetCars: any[] = [];
+  let stylingCell: any = null;
+  for (const cellKey of Object.keys(tuning.cells)) {
+    const cell = tuning.cells[cellKey];
+    if (cell?.stack?.id === 'styling_stock') {
+      stylingCell = cell;
+      break;
+    }
+  }
 
-  if (targetCarId && targetCarId !== 'all' && items[targetCarId]) {
-    targetCars = [items[targetCarId]];
+  if (!stylingCell) return 0;
+
+  const cellData = stylingCell.stack?._lv?.value?.cells
+    || stylingCell.stack?.lv?.value?.cells
+    || stylingCell.stack?.value?.cells;
+
+  if (!cellData || typeof cellData !== 'object') return 0;
+
+  let carPartRemoved = 0;
+  const allKeys = Object.keys(cellData).filter((k) => k.startsWith('styling_'));
+
+  let targetKeys: string[] = [];
+  if (!partKeys || partKeys.length === 0 || partKeys.includes('all')) {
+    targetKeys = allKeys;
   } else {
-    targetCars = Object.values(items);
+    targetKeys = allKeys.filter((k) => {
+      return partKeys.some((pk) => {
+        if (k === pk || k.startsWith(pk)) return true;
+        if ((pk === 'styling_hood' || pk === 'styling_bonnet') && (k === 'styling_bonnet' || k === 'styling_hood')) return true;
+        if ((pk === 'styling_skirts' || pk === 'styling_widebody') && (k === 'styling_skirts' || k === 'styling_widebody')) return true;
+        if (pk === 'styling_fenders' && (k.startsWith('styling_fenders') || k === 'styling_fenders_front' || k === 'styling_fenders_rear')) return true;
+        if (pk === 'styling_lights' && (k.startsWith('styling_lights') || k === 'styling_lights_front' || k === 'styling_lights_rear')) return true;
+        if (pk === 'styling_bumper' && (k.startsWith('styling_bumper') || k === 'styling_bumper_front' || k === 'styling_bumper_rear')) return true;
+        if (pk === 'styling_neon' && (k.startsWith('styling_neon') || k === 'styling_neon_front' || k === 'styling_neon_side' || k === 'styling_neon_rear')) return true;
+        if (pk === 'styling_exhaust_flame' && (k.startsWith('styling_exhaust_flame') || k === 'styling_exhaust_flame_back_fire' || k === 'styling_exhaust_flame_nitro')) return true;
+        return false;
+      });
+    });
+  }
+
+  for (const pKey of targetKeys) {
+    if (cellData[pKey] && typeof cellData[pKey] === 'object') {
+      cellData[pKey].stack = {};
+      carPartRemoved++;
+    }
+  }
+
+  return carPartRemoved;
+}
+
+export function removeCarStylingParts(
+  profile: any,
+  targetCarId?: string,
+  partKeys?: string[],
+  carsStorage?: CarsStorage | null
+): {
+  removedCount: number;
+  carsModifiedCount: number;
+  modifiedExternalIds: string[];
+  carsStorage: CarsStorage;
+} {
+  const outStorage: CarsStorage = {
+    seed: Number(carsStorage?.seed ?? profile?.cars?.seed ?? 0) || 0,
+    cars: { ...(carsStorage?.cars || {}) },
+    removed: Array.isArray(carsStorage?.removed) ? [...carsStorage.removed] : [],
+  };
+
+  if (!profile || typeof profile !== 'object') {
+    return { removedCount: 0, carsModifiedCount: 0, modifiedExternalIds: [], carsStorage: outStorage };
+  }
+
+  const items = (profile.cars && typeof profile.cars === 'object' ? profile.cars.items : {}) || {};
+  const candidateIds = new Set<string>();
+
+  if (targetCarId && targetCarId !== 'all') {
+    const cid = String(targetCarId);
+    if (items[cid] || outStorage.cars[cid]) {
+      candidateIds.add(cid);
+    }
+  } else {
+    for (const cid of Object.keys(items)) candidateIds.add(String(cid));
+    for (const cid of Object.keys(outStorage.cars)) candidateIds.add(String(cid));
   }
 
   let totalRemoved = 0;
   let carsModified = 0;
+  const modifiedExternalIds: string[] = [];
 
-  for (const car of targetCars) {
-    if (!car || typeof car !== 'object') continue;
-    const tuning = car.tuning;
-    if (!tuning?.cells) continue;
+  for (const cid of candidateIds) {
+    let carModified = false;
 
-    let stylingCell: any = null;
-    for (const cellKey of Object.keys(tuning.cells)) {
-      const cell = tuning.cells[cellKey];
-      if (cell?.stack?.id === 'styling_stock') {
-        stylingCell = cell;
-        break;
+    // 1. Check external car body (CarX v77+ /profiles/cars)
+    if (outStorage.cars[cid]) {
+      try {
+        const extBody = typeof outStorage.cars[cid] === 'string' ? JSON.parse(outStorage.cars[cid]) : outStorage.cars[cid];
+        const removedExt = stripStylingPartsFromCarObject(extBody, partKeys);
+        if (removedExt > 0) {
+          outStorage.cars[cid] = JSON.stringify(extBody);
+          totalRemoved += removedExt;
+          carModified = true;
+          modifiedExternalIds.push(cid);
+        }
+      } catch (_) {}
+    }
+
+    // 2. Also check inline car body (legacy profile data_version < 77)
+    const inlineCar = items[cid];
+    if (inlineCar && typeof inlineCar === 'object' && inlineCar.tuning?.cells) {
+      const removedInline = stripStylingPartsFromCarObject(inlineCar, partKeys);
+      if (removedInline > 0) {
+        totalRemoved += removedInline;
+        carModified = true;
       }
     }
 
-    if (!stylingCell) continue;
-
-    const cellData = stylingCell.stack?._lv?.value?.cells
-      || stylingCell.stack?.lv?.value?.cells
-      || stylingCell.stack?.value?.cells;
-
-    if (!cellData || typeof cellData !== 'object') continue;
-
-    let carPartRemoved = 0;
-    const allKeys = Object.keys(cellData).filter(k => k.startsWith('styling_'));
-    
-    let targetKeys: string[] = [];
-    if (!partKeys || partKeys.length === 0 || partKeys.includes('all')) {
-      targetKeys = allKeys;
-    } else {
-      targetKeys = allKeys.filter(k => {
-        return partKeys.some(pk => {
-          if (k === pk || k.startsWith(pk)) return true;
-          // Key alias mappings for CarX Street JSON structure
-          if ((pk === 'styling_hood' || pk === 'styling_bonnet') && (k === 'styling_bonnet' || k === 'styling_hood')) return true;
-          if ((pk === 'styling_skirts' || pk === 'styling_widebody') && (k === 'styling_skirts' || k === 'styling_widebody')) return true;
-          if (pk === 'styling_fenders' && (k.startsWith('styling_fenders') || k === 'styling_fenders_front' || k === 'styling_fenders_rear')) return true;
-          if (pk === 'styling_lights' && (k.startsWith('styling_lights') || k === 'styling_lights_front' || k === 'styling_lights_rear')) return true;
-          if (pk === 'styling_bumper' && (k.startsWith('styling_bumper') || k === 'styling_bumper_front' || k === 'styling_bumper_rear')) return true;
-          if (pk === 'styling_neon' && (k.startsWith('styling_neon') || k === 'styling_neon_front' || k === 'styling_neon_side' || k === 'styling_neon_rear')) return true;
-          if (pk === 'styling_exhaust_flame' && (k.startsWith('styling_exhaust_flame') || k === 'styling_exhaust_flame_back_fire' || k === 'styling_exhaust_flame_nitro')) return true;
-          return false;
-        });
-      });
-    }
-
-    for (const pKey of targetKeys) {
-      if (cellData[pKey] && typeof cellData[pKey] === 'object') {
-        cellData[pKey].stack = {};
-        carPartRemoved++;
-        totalRemoved++;
-      }
-    }
-
-    if (carPartRemoved > 0) {
+    if (carModified) {
       carsModified++;
     }
   }
 
-  return { removedCount: totalRemoved, carsModifiedCount: carsModified };
+  return { removedCount: totalRemoved, carsModifiedCount: carsModified, modifiedExternalIds, carsStorage: outStorage };
 }
 
 export function editStatistics(profile: any, distance?: number, max_speed?: number, playing_time?: number) {
@@ -452,4 +1112,217 @@ export function wipeAndReplaceProfile(sourceProf: any, targetProf: any) {
   return newTargetProf;
 }
 
+export interface WipeAndCloneResult {
+  profile: any;
+  carsStorage: CarsStorage;
+  added: Array<{ cid: string; model: string }>;
+}
 
+export function prepareWipeAndCloneData(
+  sourceRaw: any,
+  targetProf: any,
+  sourceCarsStorage?: CarsStorage | null,
+  targetExistingCarsStorage?: CarsStorage | null,
+  fallbackCatalogCars?: Record<string, any> | null
+): WipeAndCloneResult {
+  // Collect all old car IDs on the target account so CarX /profiles/part-update deletes stale external bodies
+  const oldTargetCarIds = new Set<string>([
+    ...Object.keys(targetProf?.cars?.items || {}).map(String),
+    ...Object.keys(targetExistingCarsStorage?.cars || {}).map(String),
+  ]);
+
+  // Support {"profile": ..., "cars": ...} backup bundles
+  const unwrapped = unwrapProfilePayload(sourceRaw);
+  const sourceProfile = unwrapped.profile;
+  const bundledCarsMap = unwrapped.bundledCars;
+
+  // Handle format: 2 car database profile sets (e.g. fb_firstsetsp1..fb_fourthsetsp1)
+  if (sourceProfile?.format === 2 && sourceProfile?.cars && !sourceProfile.cars.items) {
+    const baseProf = JSON.parse(JSON.stringify(targetProf || {}));
+    baseProf.cars = { seed: 0, external: true, items: {} };
+    baseProf.car_models = { keys: [], values: [] };
+    baseProf.car_to_club = { keys: [], values: [] };
+    baseProf.car_to_real_estate_slot = { keys: [], values: [] };
+    if (baseProf.real_estate_slots && typeof baseProf.real_estate_slots === 'object') {
+      for (const node of Object.values(baseProf.real_estate_slots) as any[]) {
+        if (node && typeof node === 'object' && 'car_id' in node) {
+          delete node.car_id;
+        }
+      }
+    }
+    baseProf.current_car_id = '';
+
+    const entries: CarEntryInput[] = [];
+    for (const [key, entry] of Object.entries<any>(sourceProfile.cars)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const model = String(entry.model || entry.body?.__desc_id || key).trim();
+      const body = entry.body || entry;
+      if (model && body) entries.push({ model, body });
+    }
+
+    const emptyStorage: CarsStorage = { seed: 0, cars: {}, removed: [] };
+    const injected = addCarsToExternalStorage(baseProf, emptyStorage, entries, { skipOwned: false, maxOut: false });
+    const newIds = new Set(Object.keys(injected.profile.cars?.items || {}).map(String));
+    injected.carsStorage.removed = Array.from(oldTargetCarIds).filter((cid) => !newIds.has(cid));
+
+    unlockApartments(injected.profile);
+    repairProfileAndNoMapsBug(injected.profile, injected.carsStorage);
+    statisticalAlignSoft(injected.profile);
+    pruneCarLinks(injected.profile);
+    normalizeTimestamps(injected.profile);
+    injected.profile.data_version = Math.max(Number(injected.profile.data_version) || 0, 77);
+
+    return {
+      profile: injected.profile,
+      carsStorage: injected.carsStorage,
+      added: injected.added,
+    };
+  }
+
+  // Capture any inline car code blocks from old profiles before wipeAndReplaceProfile runs repairProfileAndNoMapsBug
+  const sourceCarsMap: Record<string, string> = { ...bundledCarsMap };
+  const rawSourceItems = sourceProfile?.cars?.items;
+  if (rawSourceItems && typeof rawSourceItems === 'object') {
+    for (const [cid, item] of Object.entries<any>(rawSourceItems)) {
+      if (item && typeof item === 'object' && Object.keys(item).some((k) => k !== '__desc_id')) {
+        if (!sourceCarsMap[String(cid)]) {
+          sourceCarsMap[String(cid)] = JSON.stringify(item);
+        }
+      }
+    }
+  }
+  if (sourceCarsStorage?.cars && typeof sourceCarsStorage.cars === 'object') {
+    for (const [cid, bodyVal] of Object.entries(sourceCarsStorage.cars)) {
+      sourceCarsMap[String(cid)] = typeof bodyVal === 'string' ? bodyVal : JSON.stringify(bodyVal);
+    }
+  }
+
+  // Standard full profile clone (from Base Account or full Profile Set JSON)
+  const clonedProfile = wipeAndReplaceProfile(sourceProfile, targetProf);
+
+  const rawItems: Record<string, any> = {
+    ...(clonedProfile?.cars?.items || {}),
+  };
+
+  // Fallback if sourceProfile had external cars in storage but empty items
+  if (Object.keys(rawItems).length === 0 && Object.keys(sourceCarsMap).length > 0) {
+    for (const [cid, bodyStr] of Object.entries(sourceCarsMap)) {
+      try {
+        const parsed = JSON.parse(bodyStr);
+        if (parsed && typeof parsed === 'object' && parsed.__desc_id) {
+          rawItems[cid] = { __desc_id: String(parsed.__desc_id) };
+        }
+      } catch (_) {}
+    }
+  }
+
+  const slimItems: Record<string, any> = {};
+  const finalCarsBodies: Record<string, string> = {};
+  const added: Array<{ cid: string; model: string }> = [];
+
+  const sortedCids = Object.keys(rawItems).sort((a, b) => {
+    const na = /^\d+$/.test(a) ? parseInt(a, 10) : Number.MAX_SAFE_INTEGER;
+    const nb = /^\d+$/.test(b) ? parseInt(b, 10) : Number.MAX_SAFE_INTEGER;
+    return na !== nb ? na - nb : a.localeCompare(b);
+  });
+
+  for (let i = 0; i < sortedCids.length; i++) {
+    const cid = sortedCids[i];
+    const item = rawItems[cid];
+    if (!item || typeof item !== 'object') continue;
+
+    let bodyObj: any = null;
+    if (sourceCarsMap[cid]) {
+      try {
+        bodyObj = JSON.parse(sourceCarsMap[cid]);
+      } catch (_) {}
+    }
+    if (!bodyObj && Object.keys(item).some((k) => k !== '__desc_id')) {
+      bodyObj = item;
+    }
+
+    const model = String(item.__desc_id || bodyObj?.__desc_id || '').trim();
+    if (!model) continue;
+
+    // Fallback to vehicle catalog body ONLY if external/inline body is completely missing
+    if ((!bodyObj || typeof bodyObj !== 'object') && fallbackCatalogCars?.[model]) {
+      const catEntry = fallbackCatalogCars[model];
+      bodyObj = catEntry?.body || catEntry;
+    }
+
+    // NEVER write an orphan stub to slimItems without a resolved external body (hangs CarX at Initializing user)
+    if (!bodyObj || typeof bodyObj !== 'object') {
+      console.warn(`[PrepareWipeAndClone] Skipping orphan car stub cid=${cid} model=${model} (no external/inline/catalog body resolved)`);
+      continue;
+    }
+
+    const stamped = JSON.parse(JSON.stringify(bodyObj));
+    if (!stamped.__desc_id) stamped.__desc_id = model;
+    if (!stamped.consumed_resources || typeof stamped.consumed_resources !== 'object') {
+      stamped.consumed_resources = {};
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [name, def] of [['gasoline', 40], ['nitro', 20]] as const) {
+      if (stamped.consumed_resources[name] && typeof stamped.consumed_resources[name] === 'object') {
+        const maxAmt = stamped.consumed_resources[name].max_amount ?? def;
+        stamped.consumed_resources[name].ts = nowSec;
+        stamped.consumed_resources[name].max_amount = maxAmt;
+        stamped.consumed_resources[name].amount = maxAmt;
+      }
+    }
+
+    slimItems[cid] = { __desc_id: model };
+    finalCarsBodies[cid] = JSON.stringify(stamped);
+    added.push({ cid, model });
+  }
+
+  if (Object.keys(rawItems).length > 0 && added.length === 0) {
+    throw new Error(
+      `Source profile lists ${Object.keys(rawItems).length} external car(s), but 0 car bodies could be retrieved from /profiles/cars or fallback catalog. Export/sync a complete source backup before cloning.`
+    );
+  }
+
+  const seed = Number(sourceCarsStorage?.seed ?? clonedProfile?.cars?.seed ?? 0) || 0;
+  clonedProfile.cars = {
+    seed,
+    external: true,
+    items: slimItems,
+  };
+
+  // Recalculate car_models cleanly from slimItems (drop stale 0 counts)
+  const modelCounts = new Map<string, number>();
+  for (const item of Object.values(slimItems) as any[]) {
+    const m = String(item?.__desc_id || '').trim();
+    if (m) modelCounts.set(m, (modelCounts.get(m) || 0) + 1);
+  }
+  clonedProfile.car_models = {
+    keys: Array.from(modelCounts.keys()),
+    values: Array.from(modelCounts.values()),
+  };
+
+  // Unconditionally enforce the four standard emoji slots so environment initialization never stalls
+  clonedProfile.emoji = {
+    keys: ['0', '1', '2', '3'],
+    values: ['emoji_1', 'emoji_2', 'emoji_3', 'emoji_4'],
+  };
+
+  const newIds = new Set(Object.keys(slimItems).map(String));
+  const removed = Array.from(oldTargetCarIds).filter((cid) => !newIds.has(cid));
+  const carsStorageOut: CarsStorage = {
+    seed,
+    cars: finalCarsBodies,
+    removed,
+  };
+
+  repairProfileAndNoMapsBug(clonedProfile, carsStorageOut);
+  statisticalAlignSoft(clonedProfile);
+  pruneCarLinks(clonedProfile);
+  normalizeTimestamps(clonedProfile);
+  clonedProfile.data_version = Math.max(Number(clonedProfile.data_version) || 0, 77);
+
+  return {
+    profile: clonedProfile,
+    carsStorage: carsStorageOut,
+    added,
+  };
+}

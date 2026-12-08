@@ -12,8 +12,10 @@ interface CarSpec {
 interface CarData {
   key: string;
   id: string;
+  sourceCarId?: string | null;
   name: string;
   descId: string;
+  thumbnail?: string | null;
   specs: CarSpec;
 }
 
@@ -41,10 +43,15 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
     }
   }, [isOpen, cars]);
 
-  const filteredCars = cars.filter(car => 
-    car.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-    car.key.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredCars = cars.filter((car) => {
+    const q = searchQuery.toLowerCase();
+    return (
+      car.name.toLowerCase().includes(q) ||
+      car.key.toLowerCase().includes(q) ||
+      car.descId.toLowerCase().includes(q) ||
+      String(car.id || '').toLowerCase().includes(q)
+    );
+  });
 
   const toggleCar = (key: string) => {
     setSelectedKeys(prev => 
@@ -190,7 +197,7 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
                         </h3>
                         <div className="flex items-center gap-2 mb-2 font-mono text-[9px]">
                           <span className="bg-[#d4af37]/10 text-[#d4af37] px-1.5 py-0.5 rounded border border-[#d4af37]/20 font-bold">
-                            SEED #{car.key}
+                            ID #{car.id || car.key}
                           </span>
                           <span className="text-white/20 truncate">
                             {car.descId}

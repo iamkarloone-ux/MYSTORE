@@ -1,24 +1,31 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNotification } from '../context/NotificationContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { Car, Lock, Mail } from 'lucide-react';
+import { ArrowLeft, Car, Lock, Mail } from 'lucide-react';
 import { motion } from 'motion/react';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const { login } = useAuth();
+  const { user, login } = useAuth();
   const { success: showSuccess, error: showError } = useNotification();
   const navigate = useNavigate();
 
+  useEffect(() => {
+    if (user) {
+      navigate(user.role === 'admin' ? '/admin' : '/reseller', { replace: true });
+    }
+  }, [user, navigate]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
     try {
-      await login(email, password);
+      const loggedInUser = await login(email, password);
       showSuccess(`Authorized successfully as ${email}`, "Access Granted");
-      navigate('/');
+      navigate(loggedInUser.role === 'admin' ? '/admin' : '/reseller', { replace: true });
     } catch (err: any) {
       const errMsg = err.response?.data?.error || 'Login failed';
       setError(errMsg);
@@ -33,12 +40,20 @@ export default function LoginPage() {
         animate={{ opacity: 1, y: 0 }}
         className="w-full max-w-md bg-[#111] rounded-2xl shadow-2xl p-8 border border-[#1a1a1a]"
       >
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 text-white/40 hover:text-white text-xs mb-6 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          Back to Client Store
+        </Link>
+
         <div className="flex flex-col items-center mb-8">
           <div className="w-16 h-16 bg-[#1a1a1a] border border-[#d4af37]/30 rounded-full flex items-center justify-center mb-4 shadow-xl">
             <Car className="text-[#d4af37] w-10 h-10" />
           </div>
           <h1 className="text-3xl font-serif italic text-white tracking-tight">CarX Street</h1>
-          <p className="text-white/40 mt-1 text-center text-xs uppercase tracking-widest">Management Tool</p>
+          <p className="text-white/40 mt-1 text-center text-xs uppercase tracking-widest">Staff & Reseller Portal</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">

@@ -35,8 +35,14 @@ import {
   History,
   Calendar,
   Key,
-  Search
+  Search,
+  RotateCcw,
+  Archive,
+  Download,
+  Database,
+  Store
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import CarSelectionModal from '../components/CarSelectionModal';
 import CurrencyEditorModal from '../components/CurrencyEditorModal';
@@ -44,7 +50,8 @@ import ExecutionConfirmModal, { ConfirmDetailItem } from '../components/Executio
 
 
 const tools = [
-  { id: 'wipe_and_clone', name: 'Total Wipe & Clone Manager', icon: RefreshCw, color: 'bg-emerald-500', desc: 'Auto-create account & overwrite target profile with Admin source profile set' },
+  { id: 'backup_and_restore', name: 'Backup & Restore Manager', icon: Archive, color: 'bg-emerald-600', desc: 'Capture cloud profile snapshot backups, archive garage & resources, and restore saved snapshots anytime' },
+  { id: 'wipe_and_clone', name: 'Total Wipe & Clone Manager', icon: RefreshCw, color: 'bg-cyan-600', desc: 'Auto-create account & overwrite target profile with Admin source profile set' },
   { id: 'car_injector', name: 'Car Injector', icon: Car, color: 'bg-blue-500', desc: 'Inject vehicles from profile sets' },
   { id: 'nomaps_bug_fixer', name: 'Profile / No-Maps Bug Fixer', icon: ShieldCheck, color: 'bg-emerald-500', desc: 'Fix missing root keys, orphan cars, unowned save points & no-maps bugs' },
   { id: 'part_remover', name: 'Car Part Remover', icon: Scissors, color: 'bg-rose-500', desc: 'Strip custom styling parts & body kits' },
@@ -118,7 +125,8 @@ export default function ResellerDashboard() {
     playing_time: 0,
     remove_target_car: 'all',
     remove_parts_mode: 'all',
-    selected_parts: []
+    selected_parts: [],
+    save_backup: false
   });
   const [target, setTarget] = useState({ email: '', password: '' });
   const [targetSession, setTargetSession] = useState<{ 
@@ -157,16 +165,77 @@ export default function ResellerDashboard() {
   const [wipeHistorySearch, setWipeHistorySearch] = useState<string>('');
   const [wipeSubTab, setWipeSubTab] = useState<'execute' | 'history'>('execute');
 
+  // Backup & Restore State
+  const [backups, setBackups] = useState<any[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState<boolean>(false);
+  const [backupSubTab, setBackupSubTab] = useState<'create' | 'vault'>('create');
+  const [backupLabelInput, setBackupLabelInput] = useState('');
+  const [backupNoteInput, setBackupNoteInput] = useState('');
+  const [backupSearch, setBackupSearch] = useState('');
+  const [selectedBackupForRestore, setSelectedBackupForRestore] = useState<any | null>(null);
+  const [actionInProgress, setActionInProgress] = useState<string | null>(null);
+  const [downloadingBackupId, setDownloadingBackupId] = useState<string | null>(null);
+
+  // Dedicated Restore Modal State
+  const [restoreModalBackup, setRestoreModalBackup] = useState<any | null>(null);
+  const [restoreEmail, setRestoreEmail] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
+  const [showRestorePass, setShowRestorePass] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
+
   // Execution Confirmation Modal State
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [confirmDetails, setConfirmDetails] = useState<ConfirmDetailItem[]>([]);
   const [pendingCarsToInject, setPendingCarsToInject] = useState<string[] | null>(null);
+  const [executionLogs, setExecutionLogs] = useState<string[]>([]);
+  const [lastAutoBackupLabel, setLastAutoBackupLabel] = useState<string | null>(null);
+
+  // Real-Time Tool Master Status (synced with admin toggle switch & Store Control)
+  const [backupRestoreEnabled, setBackupRestoreEnabled] = useState<boolean>(true);
+  const [enabledToolsMap, setEnabledToolsMap] = useState<Record<string, boolean>>({});
+
+  const fetchToolStatus = async () => {
+    try {
+      const res = await axios.get('/api/tools/status');
+      if (res.data?.backup_restore_enabled !== undefined) {
+        setBackupRestoreEnabled(res.data.backup_restore_enabled);
+      }
+      if (res.data?.enabled_tools && typeof res.data.enabled_tools === 'object') {
+        setEnabledToolsMap(res.data.enabled_tools);
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    if (activeTool && enabledToolsMap[activeTool] === false) {
+      setActiveTool(null);
+      showWarning('This tool was disabled by an administrator.', 'Access Updated');
+    }
+  }, [enabledToolsMap, activeTool]);
 
   useEffect(() => {
     fetchSets();
     fetchBaseAccounts();
     fetchWipeHistory();
+    fetchBackups();
+    fetchToolStatus();
+
+    // Poll tool status every 4 seconds for real-time toggle response
+    const statusInterval = setInterval(fetchToolStatus, 4000);
+    return () => clearInterval(statusInterval);
   }, []);
+
+  const fetchBackups = async () => {
+    setLoadingBackups(true);
+    try {
+      const res = await axios.get('/api/tools/backups');
+      setBackups(res.data || []);
+    } catch (err) {
+      console.error("Failed to fetch backups:", err);
+    } finally {
+      setLoadingBackups(false);
+    }
+  };
 
   const fetchWipeHistory = async () => {
     setLoadingHistory(true);
@@ -199,6 +268,95 @@ export default function ResellerDashboard() {
       showSuccess("Created accounts history cleared.", "History Reset");
     } catch (err: any) {
       showError("Failed to clear history.", "Action Failed");
+    }
+  };
+
+  const handleDownloadBackup = async (backup: any) => {
+    if (!backup?.id || downloadingBackupId === backup.id) return;
+    setDownloadingBackupId(backup.id);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.get(`/api/tools/backups/${backup.id}/download`, {
+        responseType: 'blob',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined
+      });
+      const blob = new Blob([res.data], { type: 'application/json' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const safeName = (backup.label || `backup_${backup.id}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      link.href = url;
+      link.setAttribute('download', `${safeName}.json`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showSuccess(`Downloaded backup "${backup.label || safeName}".`, "Download Complete");
+    } catch (err: any) {
+      let errMsg = "Failed to download backup.";
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.error) errMsg = parsed.error;
+        } catch (_) {}
+      } else if (err?.response?.data?.error) {
+        errMsg = err.response.data.error;
+      }
+      showError(errMsg, "Download Failed");
+    } finally {
+      setDownloadingBackupId(null);
+    }
+  };
+
+  const handleOpenRestoreModal = (backup: any) => {
+    if (!backupRestoreEnabled) {
+      showWarning("The Backup & Restore tool is currently temporarily disabled by an administrator in real-time.", "Access Restricted");
+      return;
+    }
+    setRestoreModalBackup(backup);
+    setRestoreEmail(backup.target_email || targetSession?.email || target.email || '');
+    setRestorePassword(backup.target_password || target.password || '');
+    setShowRestorePass(false);
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!restoreModalBackup) return;
+    if (!restoreEmail || !restorePassword) {
+      showWarning("Please provide destination account email and password.", "Credentials Required");
+      return;
+    }
+
+    setIsRestoring(true);
+    try {
+      const res = await axios.post('/api/tools/restore', {
+        backup_id: restoreModalBackup.id,
+        target_email: restoreEmail.trim(),
+        target_password: restorePassword.trim()
+      });
+
+      const msg = res.data.message || `Account ${restoreEmail} successfully restored from backup "${restoreModalBackup.label}"!`;
+      setResult({ status: 'success', message: msg });
+      showSuccess(msg, "Restore Completed");
+      setRestoreModalBackup(null);
+
+      // Re-sync target session
+      try {
+        const snapshotRes = await axios.post('/api/reseller/snapshot', {
+          email: restoreEmail.trim(),
+          password: restorePassword.trim()
+        });
+        setTargetSession({
+          ...snapshotRes.data,
+          email: restoreEmail.trim(),
+          lastSync: new Date().toLocaleTimeString()
+        });
+      } catch (_) {}
+    } catch (err: any) {
+      const errMsg = err.response?.data?.error || err.message;
+      setResult({ status: 'error', message: errMsg });
+      showError(errMsg, "Restore Failed");
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -259,7 +417,7 @@ export default function ResellerDashboard() {
     }
     setLoadingCars(true);
     try {
-      const res = await axios.get(`/api/reseller/profile-sets/${label}/cars`);
+      const res = await axios.get(`/api/reseller/profile-sets/${encodeURIComponent(label)}/cars`);
       const cars = res.data.cars || [];
       setProfileCars(cars);
       setSelectedCars(cars.map((c: any) => c.key));
@@ -310,25 +468,82 @@ export default function ResellerDashboard() {
   const handleRequestExecute = (selectedKeysFromModal?: string[]) => {
     const isCarInjector = activeTool === 'car_injector';
     const isWipeClone = activeTool === 'wipe_and_clone';
+    const isRecreateRestore = activeTool === 'recreate_and_restore';
+    const isBackupRestore = activeTool === 'backup_and_restore';
 
-    if (isWipeClone) {
+    if (isBackupRestore) {
+      if (!backupRestoreEnabled) {
+        showWarning("The Backup & Restore tool is currently temporarily disabled by an administrator in real-time.", "Access Restricted");
+        return;
+      }
+      if (backupSubTab === 'create') {
+        const emailToUse = params.backup_email || targetSession?.email || target.email;
+        const passToUse = params.backup_password || target.password;
+        if (!emailToUse || !passToUse) {
+          showWarning("Please enter account Email and Password to capture a cloud backup.", "Credentials Required");
+          return;
+        }
+        setConfirmDetails([
+          { label: 'Protocol Operation', value: 'Create Account Cloud Backup Snapshot', highlight: true },
+          { label: 'Account Email', value: emailToUse, highlight: true },
+          { label: 'Backup Label', value: backupLabelInput || `Backup_${emailToUse.split('@')[0]}` },
+          { label: 'Safety Note', value: 'Extracts full profile save and safely archives all cars & resources into Supabase cloud vault.' }
+        ]);
+        setIsConfirmModalOpen(true);
+        return;
+      } else {
+        if (!selectedBackupForRestore) {
+          showWarning("Please select a saved backup snapshot to restore.", "Selection Required");
+          return;
+        }
+        const emailToUse = params.restore_email || targetSession?.email || target.email || selectedBackupForRestore.target_email;
+        const passToUse = params.restore_password || target.password || selectedBackupForRestore.target_password;
+        if (!emailToUse || !passToUse) {
+          showWarning("Please enter destination account Email and Password to restore backup into.", "Credentials Required");
+          return;
+        }
+        setConfirmDetails([
+          { label: 'Protocol Operation', value: 'Restore Cloud Backup to Account', highlight: true },
+          { label: 'Backup Snapshot', value: selectedBackupForRestore.label, highlight: true },
+          { label: 'Destination Account', value: emailToUse, highlight: true },
+          { label: 'Vehicles Preserved', value: `${selectedBackupForRestore.stats?.cars_count || 0} Vehicles`, highlight: true },
+          { label: 'Warning', value: 'Restoring will overwrite current cloud save data with this backup dataset.' }
+        ]);
+        setIsConfirmModalOpen(true);
+        return;
+      }
+    }
+
+    if (isWipeClone || isRecreateRestore) {
       const emailToUse = params.wipe_email || targetSession?.email || target.email;
       const passToUse = params.wipe_password || target.password;
 
-      if (!selectedSet) {
-        showWarning("Please select a Source Profile Set provided by Admin.", "Selection Required");
-        return;
+      let sourceDisplay = "";
+      if (cloneMode === 'base_account') {
+        const base = baseAccounts.find(b => b.id === selectedBaseAccountId);
+        if (!base) {
+          showWarning("Please select an Admin Source Base Account.", "Selection Required");
+          return;
+        }
+        sourceDisplay = `${base.label} (${base.email})`;
+      } else {
+        if (!selectedSet) {
+          showWarning("Please select a Source Profile Set provided by Admin.", "Selection Required");
+          return;
+        }
+        sourceDisplay = selectedSet;
       }
+
       if (!emailToUse || !passToUse) {
         showWarning("Please enter both target account Email and Password.", "Credentials Required");
         return;
       }
 
       setConfirmDetails([
-        { label: 'Source Profile Set', value: selectedSet, highlight: true },
+        { label: 'Protocol Operation', value: isRecreateRestore ? 'CARX - Re-Create & Restore' : 'Total Wipe & Clone', highlight: true },
+        { label: 'Source Profile', value: sourceDisplay, highlight: true },
         { label: 'Target Account Email', value: emailToUse, highlight: true },
-        { label: 'Operation', value: 'Total Wipe & Clone (Auto-Create/Register + Overwrite)', highlight: true },
-        { label: 'Safety Note', value: 'Erases target profile content and replaces it with Admin source profile data.' }
+        { label: 'Security & Wipe Note', value: isRecreateRestore ? 'Wipes cloud profile, regenerates hardware device ID, auto-reregisters & restores source dataset.' : 'Erases target profile content and replaces it with Admin source profile data.' }
       ]);
       setIsConfirmModalOpen(true);
       return;
@@ -397,6 +612,12 @@ export default function ResellerDashboard() {
       details.push({ label: 'Description', value: toolObj?.desc || 'Protocol override' });
     }
 
+    details.push({
+      label: 'Pre-Edit Backup',
+      value: params.save_backup ? 'Enabled (Save Snapshot to Vault)' : 'Skipped (Optional — Direct Sync)',
+      highlight: Boolean(params.save_backup)
+    });
+
     setConfirmDetails(details);
     setIsConfirmModalOpen(true);
   };
@@ -405,7 +626,72 @@ export default function ResellerDashboard() {
     setIsConfirmModalOpen(false);
     if (!activeTool) return;
 
-    if (activeTool === 'wipe_and_clone') {
+    if (activeTool === 'backup_and_restore') {
+      setExecuting(true);
+      setResult(null);
+
+      try {
+        if (backupSubTab === 'create') {
+          const emailToUse = params.backup_email || targetSession?.email || target.email;
+          const passToUse = params.backup_password || target.password;
+
+          const res = await axios.post('/api/tools/backup', {
+            email: emailToUse,
+            password: passToUse,
+            label: backupLabelInput,
+            note: backupNoteInput
+          });
+
+          const msg = res.data.message || "Cloud backup created successfully.";
+          setResult({ status: 'success', message: msg });
+          showSuccess(msg, "Backup Saved");
+          setBackupLabelInput('');
+          setBackupNoteInput('');
+
+          if (res.data?.backup) {
+            setBackups(prev => [res.data.backup, ...prev.filter(b => b.id !== res.data.backup.id)]);
+          }
+          setBackupSubTab('vault');
+          fetchBackups();
+        } else {
+          if (!selectedBackupForRestore) return;
+          const emailToUse = params.restore_email || targetSession?.email || target.email || selectedBackupForRestore.target_email;
+          const passToUse = params.restore_password || target.password || selectedBackupForRestore.target_password;
+
+          const res = await axios.post('/api/tools/restore', {
+            backup_id: selectedBackupForRestore.id,
+            target_email: emailToUse,
+            target_password: passToUse
+          });
+
+          const msg = res.data.message || "Account restored successfully from backup.";
+          setResult({ status: 'success', message: msg });
+          showSuccess(msg, "Restore Complete");
+          
+          try {
+            const snapshotRes = await axios.post('/api/reseller/snapshot', {
+              email: emailToUse,
+              password: passToUse
+            });
+            setTargetSession({
+              ...snapshotRes.data,
+              email: emailToUse,
+              lastSync: new Date().toLocaleTimeString()
+            });
+          } catch (_) {}
+        }
+      } catch (err: any) {
+        const errMsg = err.response?.data?.error || err.message;
+        setResult({ status: 'error', message: errMsg });
+        showError(errMsg, "Protocol Error");
+      } finally {
+        setExecuting(false);
+      }
+      return;
+    }
+
+    if (activeTool === 'wipe_and_clone' || activeTool === 'recreate_and_restore') {
+      const isRecreate = activeTool === 'recreate_and_restore';
       const emailToUse = params.wipe_email || targetSession?.email || target.email;
       const passToUse = params.wipe_password || target.password;
 
@@ -415,7 +701,10 @@ export default function ResellerDashboard() {
       try {
         const payload: any = {
           email: emailToUse,
-          password: passToUse
+          password: passToUse,
+          cooldown_seconds: params.cooldown_seconds || 3,
+          max_retries: params.max_retries || 3,
+          wipe_cloud_first: params.wipe_cloud_first !== false
         };
         if (cloneMode === 'base_account') {
           payload.base_account_id = selectedBaseAccountId;
@@ -423,9 +712,10 @@ export default function ResellerDashboard() {
           payload.profile_set_label = selectedSet;
         }
 
-        const res = await axios.post('/api/reseller/wipe-clone', payload);
+        const endpoint = isRecreate ? '/api/tools/recreate-restore' : '/api/reseller/wipe-clone';
+        const res = await axios.post(endpoint, payload);
 
-        const successMsg = res.data.message || "Total Wipe & Clone completed successfully.";
+        const successMsg = res.data.message || (isRecreate ? "CARX Re-Create & Restore completed successfully." : "Total Wipe & Clone completed successfully.");
         setResult({ status: 'success', message: successMsg });
         showSuccess(successMsg, "Execution Successful");
 
@@ -460,26 +750,33 @@ export default function ResellerDashboard() {
 
     setExecuting(true);
     setResult(null);
+    setExecutionLogs([]);
+    setLastAutoBackupLabel(null);
     
     const executionParams = activeTool === 'currency_edit' ? {
       silver: Number(params.soft_amount),
       gold: Number(params.hard_amount),
-      xp: Number(params.xp_amount)
+      xp: Number(params.xp_amount),
+      save_backup: Boolean(params.save_backup)
     } : activeTool === 'statistics_edit' ? {
       distance: Number(params.distance),
       max_speed: Number(params.max_speed),
-      playing_time: Number(params.playing_time)
+      playing_time: Number(params.playing_time),
+      save_backup: Boolean(params.save_backup)
     } : activeTool === 'part_remover' ? {
       car_id: params.remove_target_car || 'all',
       part_keys: (params.remove_parts_mode === 'all' || !params.selected_parts || params.selected_parts.length === 0)
         ? ['all']
-        : params.selected_parts
+        : params.selected_parts,
+      save_backup: Boolean(params.save_backup)
     } : isCarInjector ? {
       inject_all: params.inject_all,
       max_out: params.max_out,
-      selected_cars: params.inject_all ? null : currentSelectedCars
+      selected_cars: params.inject_all ? null : currentSelectedCars,
+      save_backup: Boolean(params.save_backup)
     } : {
-      max_out: true
+      max_out: true,
+      save_backup: Boolean(params.save_backup)
     };
 
     try {
@@ -492,6 +789,17 @@ export default function ResellerDashboard() {
       
       const successMsg = res.data.message || "Operation completed successfully.";
       setResult({ status: 'success', message: successMsg });
+      if (Array.isArray(res.data?.logs)) {
+        setExecutionLogs(res.data.logs);
+      }
+      if (res.data?.backup_label) {
+        setLastAutoBackupLabel(res.data.backup_label);
+      }
+      if (res.data?.backup) {
+        setBackups(prev => [res.data.backup, ...prev.filter(b => b.id !== res.data.backup.id)]);
+      } else if (res.data?.pipeline === 'backup_delete_edit_restore') {
+        fetchBackups();
+      }
       showSuccess(successMsg, "Execution Successful");
       
       // Refresh snapshot after execution to show live changes
@@ -514,7 +822,7 @@ export default function ResellerDashboard() {
     }
   };
 
-  const handleExecuteCurrency = async (silver: number, gold: number, xp: number) => {
+  const handleExecuteCurrency = async (silver: number, gold: number, xp: number, saveBackup = false) => {
     if (!targetSession) {
       showWarning("No active target session is synchronized. Please authenticate an account first.", "Action Prevented");
       return;
@@ -522,6 +830,7 @@ export default function ResellerDashboard() {
 
     setExecuting(true);
     setResult(null);
+    setLastAutoBackupLabel(null);
 
     try {
       const res = await axios.post('/api/reseller/execute', {
@@ -531,12 +840,19 @@ export default function ResellerDashboard() {
         parameters: {
           silver: Number(silver),
           gold: Number(gold),
-          xp: Number(xp)
+          xp: Number(xp),
+          save_backup: Boolean(saveBackup)
         }
       });
 
       const successMsg = res.data.message || "Resources updated successfully.";
       setResult({ status: 'success', message: successMsg });
+      if (res.data?.backup_label) {
+        setLastAutoBackupLabel(res.data.backup_label);
+      }
+      if (res.data?.backup) {
+        setBackups(prev => [res.data.backup, ...prev.filter(b => b.id !== res.data.backup.id)]);
+      }
       showSuccess(successMsg, "Execution Successful");
 
       // Refresh target session snapshot
@@ -600,6 +916,14 @@ export default function ResellerDashboard() {
             <LayoutDashboard className="w-5 h-5 text-[#d4af37]" />
             Dashboard
           </button>
+          <Link
+            to="/"
+            onClick={() => setSidebarOpen(false)}
+            className="w-full flex items-center gap-3 px-4 py-3 text-white/50 hover:text-[#d4af37] hover:bg-[#111] rounded-lg font-medium transition-all"
+          >
+            <Store className="w-5 h-5" />
+            Client Store
+          </Link>
         </nav>
 
         <div className="p-4 border-t border-[#1a1a1a]">
@@ -778,10 +1102,17 @@ export default function ResellerDashboard() {
               <div className="space-y-4">
                 <h2 className="text-[10px] uppercase tracking-widest text-white/40 font-bold">Available Protocols</h2>
                 <div className="grid grid-cols-1 gap-3">
-                {tools.map((tool) => (
+                {tools
+                  .filter((tool) => enabledToolsMap[tool.id] !== false)
+                  .map((tool) => (
                   <button
                     key={tool.id}
-                    onClick={() => setActiveTool(tool.id)}
+                    onClick={() => {
+                      setActiveTool(tool.id);
+                      setResult(null);
+                      setExecutionLogs([]);
+                      setLastAutoBackupLabel(null);
+                    }}
                     className={`flex items-center gap-4 p-4 rounded-xl border transition-all ${
                       activeTool === tool.id 
                         ? 'bg-[#161616] border-[#d4af37]/50 shadow-2xl' 
@@ -792,7 +1123,14 @@ export default function ResellerDashboard() {
                       <tool.icon className="w-5 h-5" />
                     </div>
                     <div className="text-left flex-1">
-                      <p className={`font-bold ${activeTool === tool.id ? 'text-white' : 'text-white/60'}`}>{tool.name}</p>
+                      <div className="flex items-center gap-2">
+                        <p className={`font-bold ${activeTool === tool.id ? 'text-white' : 'text-white/60'}`}>{tool.name}</p>
+                        {tool.id === 'backup_and_restore' && !backupRestoreEnabled && (
+                          <span className="text-[9px] bg-amber-500/15 text-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-mono font-bold tracking-wider">
+                            DISABLED BY ADMIN
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[10px] text-white/30 uppercase tracking-wider">{tool.desc}</p>
                     </div>
                     {activeTool === tool.id && <div className="w-1.5 h-1.5 rounded-full bg-[#d4af37]"></div>}
@@ -830,9 +1168,21 @@ export default function ResellerDashboard() {
                 })()}
               </div>
               <h2 className="text-xl font-serif italic text-white mb-6">Execute {tools.find(t => t.id === activeTool)?.name}</h2>
+
+              {activeTool === 'backup_and_restore' && !backupRestoreEnabled && (
+                <div className="p-3.5 bg-amber-950/30 border border-amber-500/50 rounded-xl flex items-start gap-3 text-amber-300 text-xs mb-4 shadow-lg shadow-amber-950/40">
+                  <AlertCircle className="w-5 h-5 shrink-0 text-amber-400 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-amber-200 uppercase tracking-wider text-[11px]">Tool Paused by Administrator (Real-Time Enforcement)</p>
+                    <p className="text-[11px] text-amber-300/80 mt-1 leading-relaxed">
+                      The administrator has switched off reseller access for Backup & Restore. Taking cloud backups and restoring saves are temporarily restricted.
+                    </p>
+                  </div>
+                </div>
+              )}
               
               <div className="space-y-4">
-                {(!['car_injector', 'currency_edit', 'statistics_edit', 'part_remover', 'wipe_and_clone'].includes(activeTool)) && (
+                {(!['car_injector', 'currency_edit', 'statistics_edit', 'part_remover', 'wipe_and_clone', 'backup_and_restore'].includes(activeTool)) && (
                   <p className="text-white/40 text-sm border-l-2 border-[#d4af37]/30 pl-4 py-1 italic">
                     {tools.find(t => t.id === activeTool)?.desc}
                   </p>
@@ -895,10 +1245,12 @@ export default function ResellerDashboard() {
                       <div className="bg-[#050505] p-4 rounded-xl border border-[#222]">
                         <div className="flex items-center gap-2 mb-3">
                           <RefreshCw className="w-4 h-4 text-[#d4af37]" />
-                          <h4 className="text-xs font-bold uppercase tracking-wider text-white">Total Wipe & Clone Manager</h4>
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                            Total Wipe & Clone Manager
+                          </h4>
                         </div>
                         <p className="text-xs text-white/50 mb-4 leading-relaxed">
-                          This tool connects to or auto-registers a target client account using <strong>Email & Password</strong> and performs a total wipe & replacement using a live Admin Base Account or stored Profile Set.
+                          This tool connects to or auto-registers a target client account using Email & Password and performs a total wipe & replacement using a live Admin Base Account or stored Profile Set.
                         </p>
 
                         {/* Source Selection Mode Tabs */}
@@ -1235,6 +1587,295 @@ export default function ResellerDashboard() {
                     )}
                   </div>
                 )}
+
+                {activeTool === 'backup_and_restore' && (
+                  <div className="space-y-4 text-left">
+                    {/* Sub-tabs for Create Backup vs Saved Backups Vault */}
+                    <div className="flex items-center justify-between border-b border-[#222] pb-3 mb-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setBackupSubTab('create')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            backupSubTab === 'create'
+                              ? 'bg-[#d4af37] text-black shadow-md shadow-[#d4af37]/20'
+                              : 'bg-[#111] text-white/50 hover:text-white hover:bg-[#1a1a1a] border border-[#222]'
+                          }`}
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          <span>Create Cloud Backup</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBackupSubTab('vault');
+                            fetchBackups();
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 relative ${
+                            backupSubTab === 'vault'
+                              ? 'bg-[#d4af37] text-black shadow-md shadow-[#d4af37]/20'
+                              : 'bg-[#111] text-white/50 hover:text-white hover:bg-[#1a1a1a] border border-[#222]'
+                          }`}
+                        >
+                          <Database className="w-3.5 h-3.5" />
+                          <span>Saved Backups Vault</span>
+                          {backups.length > 0 && (
+                            <span className={`px-1.5 py-0.2 text-[9px] rounded-full font-mono ${
+                              backupSubTab === 'vault' ? 'bg-black text-[#d4af37]' : 'bg-[#d4af37] text-black font-bold'
+                            }`}>
+                              {backups.length}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+
+                      {backupSubTab === 'vault' && (
+                        <button
+                          type="button"
+                          onClick={fetchBackups}
+                          disabled={loadingBackups}
+                          className="p-1.5 bg-[#111] hover:bg-[#1a1a1a] text-white/60 hover:text-white rounded-lg border border-[#222] transition-colors"
+                          title="Refresh Backups"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingBackups ? 'animate-spin text-[#d4af37]' : ''}`} />
+                        </button>
+                      )}
+                    </div>
+
+                    {backupSubTab === 'create' ? (
+                      <div className="bg-[#050505] p-4 rounded-xl border border-[#222] space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <Archive className="w-4 h-4 text-[#d4af37]" />
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-white">Capture Cloud Account Backup</h4>
+                          </div>
+                          {targetSession && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setParams({
+                                  ...params,
+                                  backup_email: targetSession.email,
+                                  backup_password: target.password
+                                });
+                                showInfo(`Pre-filled synchronized account ${targetSession.email}.`, "Credentials Loaded");
+                              }}
+                              className="text-[10px] bg-[#d4af37]/10 hover:bg-[#d4af37]/20 text-[#d4af37] border border-[#d4af37]/30 px-2 py-0.5 rounded font-semibold transition-colors"
+                            >
+                              Use Synced Session &larr;
+                            </button>
+                          )}
+                        </div>
+
+                        <p className="text-xs text-white/50 leading-relaxed">
+                          Captures a server-side snapshot of the account's complete profile save (all garage cars, body kits, styling, currencies, and stats) and securely archives it to the Supabase cloud vault.
+                        </p>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider">
+                              Account Email
+                            </label>
+                            <input 
+                              type="email"
+                              placeholder="client@example.com"
+                              value={params.backup_email !== undefined ? params.backup_email : (targetSession?.email || target.email || '')}
+                              onChange={(e) => setParams({ ...params, backup_email: e.target.value })}
+                              className="w-full bg-[#0d0d0d] border border-[#222] rounded-lg px-3 py-2 text-xs text-white focus:border-[#d4af37]/50 outline-none font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider">
+                              Account Password
+                            </label>
+                            <input 
+                              type="password"
+                              placeholder="••••••••"
+                              value={params.backup_password !== undefined ? params.backup_password : (target.password || '')}
+                              onChange={(e) => setParams({ ...params, backup_password: e.target.value })}
+                              className="w-full bg-[#0d0d0d] border border-[#222] rounded-lg px-3 py-2 text-xs text-white focus:border-[#d4af37]/50 outline-none font-mono"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-3 pt-1">
+                          <div>
+                            <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider">
+                              Backup Label (Optional)
+                            </label>
+                            <input 
+                              type="text"
+                              placeholder="e.g. Pre-Injection Save, Original Garage"
+                              value={backupLabelInput}
+                              onChange={(e) => setBackupLabelInput(e.target.value)}
+                              className="w-full bg-[#0d0d0d] border border-[#222] rounded-lg px-3 py-2 text-xs text-white focus:border-[#d4af37]/50 outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider">
+                              Notes & Tags (Optional)
+                            </label>
+                            <input 
+                              type="text"
+                              placeholder="e.g. Client requested backup before modification"
+                              value={backupNoteInput}
+                              onChange={(e) => setBackupNoteInput(e.target.value)}
+                              className="w-full bg-[#0d0d0d] border border-[#222] rounded-lg px-3 py-2 text-xs text-white focus:border-[#d4af37]/50 outline-none"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRequestExecute()}
+                            disabled={executing || !backupRestoreEnabled}
+                            className="w-full mt-2 py-3 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold text-xs uppercase tracking-wider rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-[#d4af37]/20 disabled:opacity-50"
+                          >
+                            {executing ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Capturing Cloud Backup Snapshot...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Archive className="w-4 h-4" />
+                                <span>Capture & Save Cloud Backup Now</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Saved Backups Vault */
+                      <div className="bg-[#050505] p-4 rounded-xl border border-[#222] space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <Database className="w-4 h-4 text-[#d4af37]" />
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-white">Your Saved Cloud Backups</h4>
+                            <span className="text-[10px] bg-[#161616] text-[#d4af37] border border-[#333] px-2 py-0.5 rounded-full font-mono font-bold">
+                              {backups.length} total
+                            </span>
+                          </div>
+
+                          <div className="relative flex-1 sm:w-48">
+                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-white/30" />
+                            <input
+                              type="text"
+                              placeholder="Search backups..."
+                              value={backupSearch}
+                              onChange={(e) => setBackupSearch(e.target.value)}
+                              className="w-full bg-[#0a0a0a] border border-[#222] rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-white/20 focus:border-[#d4af37]/50 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {loadingBackups ? (
+                          <div className="py-8 text-center text-white/30 text-xs flex items-center justify-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin text-[#d4af37]" />
+                            <span>Loading backups...</span>
+                          </div>
+                        ) : backups.length === 0 ? (
+                          <div className="py-10 text-center space-y-2">
+                            <Archive className="w-8 h-8 text-white/20 mx-auto" />
+                            <p className="text-xs text-white/50">No backups saved yet.</p>
+                            <button
+                              type="button"
+                              onClick={() => setBackupSubTab('create')}
+                              className="text-[11px] text-[#d4af37] hover:underline font-bold"
+                            >
+                              Create your first cloud backup now &rarr;
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                            {backups
+                              .filter(b => {
+                                if (!b) return false;
+                                if (!backupSearch) return true;
+                                const q = backupSearch.toLowerCase();
+                                return (b.target_email || '').toLowerCase().includes(q) || (b.label || '').toLowerCase().includes(q) || (b.note || '').toLowerCase().includes(q);
+                              })
+                              .map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="p-3 bg-[#0a0a0a] border border-[#1f1f1f] hover:border-[#333] rounded-xl transition-all space-y-2.5"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="truncate">
+                                      <h5 className="text-xs font-bold text-white truncate">{item.label}</h5>
+                                      <span className="text-[11px] font-mono text-[#d4af37] block truncate">
+                                        {item.target_email}
+                                      </span>
+                                    </div>
+                                    <span className="text-[10px] text-white/40 shrink-0">
+                                      {new Date(item.created_at).toLocaleDateString()}
+                                    </span>
+                                  </div>
+
+                                  {item.note && (
+                                    <p className="text-[10px] text-white/40 italic">"{item.note}"</p>
+                                  )}
+
+                                  <div className="flex items-center gap-2 text-[10px] font-mono text-white/60">
+                                    <span className="bg-[#141414] px-2 py-0.5 rounded border border-[#222]">
+                                      🚗 {item.stats?.cars_count || 0} Cars
+                                    </span>
+                                    <span className="bg-[#141414] px-2 py-0.5 rounded border border-[#222]">
+                                      🪙 {((item.stats?.silver || 0) / 1000).toFixed(0)}k S
+                                    </span>
+                                    <span className="bg-[#141414] px-2 py-0.5 rounded border border-[#222]">
+                                      ⭐ Lv {item.stats?.level || 1}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center justify-between pt-2 border-t border-[#1a1a1a]">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenRestoreModal(item)}
+                                      className="px-3 py-1 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold text-[10px] uppercase tracking-wider rounded transition-all flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Restore to Account</span>
+                                    </button>
+
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadBackup(item)}
+                                        disabled={downloadingBackupId === item.id}
+                                        className="p-1 bg-[#141414] hover:bg-[#222] text-[#d4af37] rounded border border-[#262626] transition-colors cursor-pointer disabled:opacity-50"
+                                        title="Download JSON save"
+                                      >
+                                        {downloadingBackupId === item.id ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        ) : (
+                                          <Download className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          if (confirm("Delete this backup snapshot?")) {
+                                            await axios.delete(`/api/tools/backups/${item.id}`);
+                                            fetchBackups();
+                                            showSuccess("Backup deleted.", "Removed");
+                                          }
+                                        }}
+                                        className="p-1 bg-[#141414] hover:bg-red-950/40 text-white/40 hover:text-red-400 rounded border border-[#262626] transition-colors cursor-pointer"
+                                        title="Delete backup"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {(activeTool === 'car_injector') && (
                   <div className="space-y-4">
                     <div>
@@ -1526,33 +2167,103 @@ export default function ResellerDashboard() {
                 )}
               </div>
 
-              <button 
-                disabled={executing}
-                onClick={() => handleRequestExecute()}
-                className="w-full mt-6 bg-[#d4af37] disabled:bg-white/10 disabled:text-white/20 hover:bg-[#c4a030] text-black font-bold py-4 rounded-xl shadow-lg shadow-[#d4af37]/10 transition-all active:scale-95 flex items-center justify-center gap-3 uppercase text-xs tracking-widest"
-              >
-                {executing ? (
-                  <>
-                    <Loader2 className="animate-spin w-4 h-4" />
-                    Buffer Syncing...
-                  </>
-                ) : (
-                  <>Execute Global Sync</>
-                )}
-              </button>
+              {backupRestoreEnabled && !['backup_and_restore', 'wipe_and_clone', 'recreate_and_restore'].includes(activeTool) && (
+                <label className="mt-4 flex items-center justify-between gap-3 cursor-pointer bg-[#050505] hover:bg-[#0c0c0c] p-3 rounded-xl border border-[#222] transition-colors">
+                  <div className="flex items-center gap-2.5">
+                    <Archive className="w-4 h-4 text-[#d4af37] shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold text-white">Save Pre-Edit Backup (Optional)</p>
+                      <p className="text-[10px] text-white/40">Archive current account save to your Backup Vault before modifying</p>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="accent-[#d4af37] h-4 w-4 rounded cursor-pointer"
+                    checked={Boolean(params.save_backup)}
+                    onChange={(e) => setParams({ ...params, save_backup: e.target.checked })}
+                  />
+                </label>
+              )}
+
+              {!(activeTool === 'backup_and_restore' && backupSubTab === 'vault') && !(activeTool === 'wipe_and_clone' && wipeSubTab === 'history') && (
+                <button 
+                  disabled={executing || (activeTool === 'backup_and_restore' && !backupRestoreEnabled)}
+                  onClick={() => handleRequestExecute()}
+                  className={`w-full mt-6 font-bold py-4 rounded-xl shadow-lg transition-all active:scale-95 flex items-center justify-center gap-3 uppercase text-xs tracking-widest ${
+                    activeTool === 'backup_and_restore' && !backupRestoreEnabled
+                      ? 'bg-amber-950/40 text-amber-400/60 border border-amber-900/40 cursor-not-allowed'
+                      : 'bg-[#d4af37] disabled:bg-white/10 disabled:text-white/20 hover:bg-[#c4a030] text-black shadow-[#d4af37]/10 cursor-pointer'
+                  }`}
+                >
+                  {executing ? (
+                    <>
+                      <Loader2 className="animate-spin w-4 h-4" />
+                      Processing CarX Cloud Operation...
+                    </>
+                  ) : activeTool === 'backup_and_restore' ? (
+                    !backupRestoreEnabled ? (
+                      <>
+                        <AlertCircle className="w-4 h-4 text-amber-400" />
+                        Tool Disabled by Administrator in Real-Time
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="w-4 h-4" />
+                        Capture Cloud Account Backup
+                      </>
+                    )
+                  ) : activeTool === 'wipe_and_clone' ? (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      Execute Total Wipe & Clone
+                    </>
+                  ) : (
+                    <>Execute Global Sync</>
+                  )}
+                </button>
+              )}
 
               {result && (
                 <motion.div 
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  className={`mt-4 p-4 rounded-lg flex items-center gap-3 border ${
+                  className={`mt-4 p-4 rounded-lg border space-y-2.5 ${
                     result.status === 'success' 
                       ? 'bg-green-900/20 border-green-800 text-green-500' 
                       : 'bg-red-900/20 border-red-800 text-red-500'
                   }`}
                 >
-                  {result.status === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
-                  <p className="text-[10px] font-bold uppercase tracking-wider">{result.message}</p>
+                  <div className="flex items-center gap-3">
+                    {result.status === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+                    <p className="text-[10px] font-bold uppercase tracking-wider">{result.message}</p>
+                  </div>
+
+                  {lastAutoBackupLabel && (
+                    <div className="pt-2 border-t border-green-800/40 flex items-center justify-between gap-2 text-[10px] font-mono text-emerald-300">
+                      <span>Saved Vault Backup: <strong className="text-white">{lastAutoBackupLabel}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTool('backup_and_restore');
+                          setBackupSubTab('vault');
+                          fetchBackups();
+                        }}
+                        className="text-[#d4af37] hover:underline font-bold shrink-0 cursor-pointer"
+                      >
+                        Open Vault &rarr;
+                      </button>
+                    </div>
+                  )}
+
+                  {executionLogs.length > 0 && (
+                    <div className="pt-2 border-t border-green-800/40 max-h-32 overflow-y-auto space-y-1 font-mono tabular-nums text-[10px] text-white/70">
+                      {executionLogs.map((entry, idx) => (
+                        <div key={idx} className="leading-snug">
+                          {idx + 1}. {entry}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </motion.div>
               )}
             </motion.div>
@@ -1578,6 +2289,7 @@ export default function ResellerDashboard() {
         onClose={() => setActiveTool(null)}
         onExecute={handleExecuteCurrency}
         executing={executing}
+        backupRestoreEnabled={backupRestoreEnabled}
         initialSilver={params.soft_amount}
         initialGold={params.hard_amount}
         initialXp={params.xp_amount}
@@ -1594,7 +2306,124 @@ export default function ResellerDashboard() {
         targetEmail={targetSession?.email}
         details={confirmDetails}
         loading={executing}
+        warningText={
+          params.save_backup
+            ? "An unmodified snapshot of the target account will be archived to your Backup Vault before applying the selected changes."
+            : undefined
+        }
       />
+
+      {/* Dedicated Backup Restore Modal */}
+      {restoreModalBackup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="bg-[#0a0a0a] border border-[#d4af37]/30 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl shadow-black/80">
+            <div className="flex items-center justify-between pb-3 border-b border-[#222]">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#d4af37]/10 text-[#d4af37] rounded-lg border border-[#d4af37]/20">
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-white text-sm">Restore Cloud Save Snapshot</h3>
+                  <p className="text-[10px] text-white/40">Apply vaulted profile data to target CarX account</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestoreModalBackup(null)}
+                className="text-white/40 hover:text-white text-xs px-2 py-1 rounded hover:bg-[#1a1a1a]"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Backup Snapshot Details */}
+            <div className="p-3 bg-[#111] rounded-xl border border-[#222] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-[#d4af37] tracking-wider">Snapshot</span>
+                <span className="text-[10px] text-white/40">{new Date(restoreModalBackup.created_at).toLocaleString()}</span>
+              </div>
+              <p className="text-xs font-bold text-white">{restoreModalBackup.label}</p>
+              {restoreModalBackup.note && (
+                <p className="text-[10px] text-white/40 italic">"{restoreModalBackup.note}"</p>
+              )}
+              <div className="flex items-center gap-2 pt-1 text-[10px] font-mono text-white/70">
+                <span className="bg-[#181818] px-2 py-0.5 rounded border border-[#282828]">
+                  🚗 {restoreModalBackup.stats?.cars_count || 0} Cars
+                </span>
+                <span className="bg-[#181818] px-2 py-0.5 rounded border border-[#282828]">
+                  🪙 {((restoreModalBackup.stats?.silver || 0) / 1000).toFixed(0)}k Silver
+                </span>
+                <span className="bg-[#181818] px-2 py-0.5 rounded border border-[#282828]">
+                  ⭐ Lv {restoreModalBackup.stats?.level || 1}
+                </span>
+              </div>
+            </div>
+
+            {/* Destination Target Account Credentials */}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider">
+                  Destination Account Email
+                </label>
+                <input
+                  type="email"
+                  value={restoreEmail}
+                  onChange={(e) => setRestoreEmail(e.target.value)}
+                  className="w-full bg-[#111] border border-[#222] focus:border-[#d4af37]/50 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none"
+                  placeholder="client@example.com"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase font-bold text-white/50 mb-1 tracking-wider flex items-center justify-between">
+                  <span>Destination Account Password</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRestorePass(!showRestorePass)}
+                    className="text-[#d4af37] text-[10px] hover:underline"
+                  >
+                    {showRestorePass ? 'Hide' : 'Show'}
+                  </button>
+                </label>
+                <input
+                  type={showRestorePass ? 'text' : 'password'}
+                  value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)}
+                  className="w-full bg-[#111] border border-[#222] focus:border-[#d4af37]/50 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none"
+                  placeholder="••••••••"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 bg-red-950/20 border border-red-900/40 rounded-xl flex items-start gap-2.5 text-red-300 text-[11px] leading-relaxed">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+              <span>
+                <strong>Warning:</strong> Restoring will overwrite the current cloud save profile of this account.
+              </span>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setRestoreModalBackup(null)}
+                className="px-4 py-2 bg-[#141414] hover:bg-[#222] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRestore}
+                disabled={isRestoring}
+                className="px-5 py-2 bg-[#d4af37] hover:bg-[#c4a030] text-black text-xs font-bold rounded-lg transition-all flex items-center gap-2 shadow-lg shadow-[#d4af37]/20 cursor-pointer disabled:opacity-50"
+              >
+                {isRestoring && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isRestoring ? 'Applying Restore...' : 'Confirm & Restore Save'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

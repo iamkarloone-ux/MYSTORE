@@ -9,7 +9,7 @@ interface User {
 
 interface AuthContextType {
   user: User | null;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<User>;
   loginState: (token: string, user: User) => void;
   logout: () => void;
   loading: boolean;
@@ -21,7 +21,7 @@ const AuthContext = createContext<AuthContextType | null>(null);
 axios.defaults.baseURL = '/';
 axios.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
-  if (token) {
+  if (token && token !== 'undefined' && token !== 'null') {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -33,13 +33,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const storedUser = localStorage.getItem('user');
-    if (storedUser) {
-      setUser(JSON.parse(storedUser));
+    if (storedUser && storedUser !== 'undefined' && storedUser !== 'null') {
+      try {
+        const parsed = JSON.parse(storedUser);
+        if (parsed && typeof parsed === 'object' && parsed.id && parsed.email) {
+          setUser(parsed);
+        } else {
+          localStorage.removeItem('user');
+          localStorage.removeItem('token');
+        }
+      } catch {
+        localStorage.removeItem('user');
+        localStorage.removeItem('token');
+      }
+    } else if (storedUser !== null) {
+      localStorage.removeItem('user');
+      localStorage.removeItem('token');
     }
     setLoading(false);
   }, []);
 
   const loginState = (token: string, user: User) => {
+    if (!token || !user || typeof user !== 'object') {
+      setUser(null);
+      localStorage.removeItem('user');
+      localStorage.removeItem('token');
+      return;
+    }
     setUser(user);
     localStorage.setItem('user', JSON.stringify(user));
     localStorage.setItem('token', token);
@@ -54,6 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const res = await axios.post('/api/auth/login', { email, password, deviceId });
     const { user, token } = res.data;
     loginState(token, user);
+    return user as User;
   };
 
   const logout = () => {

@@ -37,7 +37,7 @@ const RegisterPage: React.FC = () => {
       } else {
         loginState(data.token, data.user);
         showSuccess(`Account ${email} has been established successfully.`, "Account Provisioned");
-        navigate('/');
+        navigate(data.user?.role === 'admin' ? '/admin' : '/reseller', { replace: true });
       }
     } catch (err: any) {
       setError(err.message);
@@ -74,12 +74,20 @@ const RegisterPage: React.FC = () => {
             </p>
           </div>
 
-          <Link 
-            to="/login"
-            className="w-full inline-flex items-center justify-center gap-2 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold py-3 rounded-xl transition-all text-xs uppercase tracking-widest"
-          >
-            Return to Login
-          </Link>
+          <div className="flex flex-col gap-2.5">
+            <Link 
+              to="/login"
+              className="w-full inline-flex items-center justify-center gap-2 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold py-3 rounded-xl transition-all text-xs uppercase tracking-widest"
+            >
+              Return to Login
+            </Link>
+            <Link
+              to="/"
+              className="w-full inline-flex items-center justify-center gap-2 border border-[#222] hover:border-white/20 text-white/60 hover:text-white py-2.5 rounded-xl transition-all text-xs uppercase tracking-widest"
+            >
+              Back to Client Store
+            </Link>
+          </div>
         </motion.div>
       </div>
     );
@@ -92,10 +100,15 @@ const RegisterPage: React.FC = () => {
         animate={{ opacity: 1, y: 0 }}
         className="w-full max-w-md bg-[#111] rounded-2xl shadow-2xl p-8 border border-[#1a1a1a]"
       >
-        <Link to="/login" className="inline-flex items-center gap-2 text-white/40 hover:text-white text-xs mb-6 transition-colors">
-          <ArrowLeft className="w-3 h-3" />
-          Back to Login
-        </Link>
+        <div className="flex items-center justify-between mb-6">
+          <Link to="/login" className="inline-flex items-center gap-2 text-white/40 hover:text-white text-xs transition-colors">
+            <ArrowLeft className="w-3 h-3" />
+            Back to Login
+          </Link>
+          <Link to="/" className="text-white/40 hover:text-[#d4af37] text-xs transition-colors">
+            Client Store
+          </Link>
+        </div>
 
         <div className="flex flex-col items-center mb-8">
           <div className="w-16 h-16 bg-[#1a1a1a] border border-[#d4af37]/30 rounded-full flex items-center justify-center mb-4 shadow-xl">

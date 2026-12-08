@@ -1,0 +1,30 @@
+[
+  {
+    "id": "8bbf3553-8046-4cea-ab10-66c324470a93",
+    "order_id": "abac4385-2cb3-40fc-bd88-c1b5272a13c9",
+    "order_reference": "CX-4877",
+    "storage_path": "receipts/8bbf3553-8046-4cea-ab10-66c324470a93.png",
+    "mime_type": "image/png",
+    "sha256": "e87586154a8e868a102a5e49f3a7a085786caa0bb60f4c537833afaa097877f2",
+    "reference_number": "",
+    "expected_amount": 135,
+    "detected_amount": null,
+    "ai_status": "unconfigured",
+    "created_at": "2026-12-07T17:09:08.161Z",
+    "created_day_key": "2026-12-08"
+  },
+  {
+    "id": "9f0524ab-f46c-4c21-bd0a-54fefdbf450b",
+    "order_id": "a070b449-5267-46f6-b7d6-c583c2f5fda9",
+    "order_reference": "CX-1583",
+    "storage_path": "receipts/9f0524ab-f46c-4c21-bd0a-54fefdbf450b.png",
+    "mime_type": "image/png",
+    "sha256": "44c069f30fe035fce9303538a4d929f1557f0c80e438b009783444337a5f2c5b",
+    "reference_number": "",
+    "expected_amount": 25,
+    "detected_amount": null,
+    "ai_status": "unconfigured",
+    "created_at": "2026-12-07T16:38:38.038Z",
+    "created_day_key": "2026-12-08"
+  }
+]

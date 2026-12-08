@@ -31,61 +31,120 @@ import {
   ExternalLink,
   Coins,
   Server,
-  KeyRound
+  KeyRound,
+  RotateCcw,
+  Archive,
+  Download,
+  Store
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import CurrencyPresetManager from '../components/CurrencyPresetManager';
+import ToolAdministrationManager from '../components/ToolAdministrationManager';
+import StoreControlManager from '../components/StoreControlManager';
 
 
-// Helper function to parse cosmetic keys from JSON or raw text lists
+// Helper function to parse cosmetic keys from JSON, CarX profile objects, or raw text lists
+const COSMETIC_STRUCTURAL_KEYS = new Set([
+  'keys', 'values', 'seed', 'items', 'external', 'cosmetic_keys', 'entitlements',
+  'cosmetic_valid', 'battle_pass_event_rewards', 'profile_customization_set',
+  'resources', 'profile', 'cars', 'save_revision', 'data_version', 'nickname',
+  'avatar', 'banner', 'frame'
+]);
+
+const inferCosmeticCategory = (key: string, fallbackCategory: string) => {
+  const lowerKey = key.toLowerCase();
+  if (lowerKey.includes('banner')) return 'banner';
+  if (lowerKey.includes('avatar')) return 'avatar';
+  if (lowerKey.includes('frame')) return 'frame';
+  if (lowerKey.includes('plate')) return 'plate';
+  if (lowerKey.includes('emoji')) return 'emoji';
+  if (lowerKey.includes('rim')) return 'rim';
+  return fallbackCategory;
+};
+
 const parseCosmeticsSource = (text: string, defaultCategory: string) => {
-  let keys: string[] = [];
+  const extractedMap = new Map<string, { key: string; category?: string; name?: string; is_active?: boolean }>();
+
+  const addCandidate = (rawKey: any, explicitCat?: string, explicitName?: string, explicitActive?: boolean) => {
+    const key = String(rawKey || '').trim();
+    if (!key || key.length < 3) return;
+    if (COSMETIC_STRUCTURAL_KEYS.has(key.toLowerCase())) return;
+    if (!extractedMap.has(key)) {
+      extractedMap.set(key, { key, category: explicitCat, name: explicitName, is_active: explicitActive });
+    }
+  };
+
   try {
     const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) {
-      keys = parsed.filter(item => typeof item === 'string');
-    } else if (typeof parsed === 'object' && parsed !== null) {
-      // Find the first array property (e.g. cosmetic_keys)
-      const arrayKey = Object.keys(parsed).find(k => Array.isArray(parsed[k]));
-      if (arrayKey) {
-        keys = parsed[arrayKey].filter((item: any) => typeof item === 'string');
-      } else {
-        // Try flat keys
-        keys = Object.values(parsed).filter(item => typeof item === 'string') as string[];
+    const walk = (node: any) => {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          if (typeof item === 'string') {
+            addCandidate(item);
+          } else if (item && typeof item === 'object') {
+            if (typeof item.key === 'string') {
+              addCandidate(item.key, item.category, item.name, item.is_active);
+            } else if (typeof item.id === 'string') {
+              addCandidate(item.id, item.category, item.name, item.is_active);
+            }
+          }
+        }
+        return;
       }
-    }
-  } catch (e) {
-    // Fallback: regex search for words starting with unlock_ or contain letters
+      if (typeof node === 'object') {
+        if (node.battle_pass_event_rewards && Array.isArray(node.battle_pass_event_rewards.keys)) {
+          walk(node.battle_pass_event_rewards.keys);
+        }
+        if (node.profile_customization_set && typeof node.profile_customization_set === 'object') {
+          for (const k of Object.keys(node.profile_customization_set)) {
+            addCandidate(k);
+          }
+        }
+        for (const [prop, val] of Object.entries(node)) {
+          if (prop === 'battle_pass_event_rewards' || prop === 'profile_customization_set') continue;
+          if (Array.isArray(val) && ['keys', 'cosmetic_keys', 'entitlements', 'cosmetic_valid', 'items', 'rewards', 'cosmetics'].includes(prop)) {
+            walk(val);
+          } else if (typeof val === 'string' && !COSMETIC_STRUCTURAL_KEYS.has(prop.toLowerCase())) {
+            addCandidate(val);
+          } else if (val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length === 0) {
+            // Map like { "avatar_1": {}, "banner_2": {} }
+            addCandidate(prop);
+          } else if (Array.isArray(val)) {
+            walk(val);
+          }
+        }
+      }
+    };
+    walk(parsed);
+  } catch (_) {
+    // Will fall back to regex parser below
+  }
+
+  if (extractedMap.size === 0) {
     const regex = /"([^"]+)"|'([^']+)'|([a-zA-Z0-9_-]+)/g;
     let match;
-    const found: string[] = [];
     while ((match = regex.exec(text)) !== null) {
       const candidate = match[1] || match[2] || match[3];
       if (candidate && candidate.length > 3 && (candidate.includes('_') || candidate.startsWith('unlock'))) {
-        found.push(candidate);
+        addCandidate(candidate);
       }
     }
-    keys = Array.from(new Set(found));
   }
 
-  // Map to items with categories
-  return keys.map(key => {
-    let category = defaultCategory;
-    const lowerKey = key.toLowerCase();
-    if (lowerKey.includes('banner')) category = 'banner';
-    else if (lowerKey.includes('avatar')) category = 'avatar';
-    else if (lowerKey.includes('frame')) category = 'frame';
-    else if (lowerKey.includes('plate')) category = 'plate';
-    else if (lowerKey.includes('emoji')) category = 'emoji';
-    else if (lowerKey.includes('rim')) category = 'rim';
-    
-    // Create a beautiful label
-    const name = key
+  return Array.from(extractedMap.values()).map(({ key, category: explicitCat, name: explicitName, is_active }) => {
+    const normalizedExplicit = explicitCat ? explicitCat.trim().toLowerCase() : '';
+    const category = ['banner', 'avatar', 'frame', 'plate', 'emoji', 'rim'].includes(normalizedExplicit)
+      ? normalizedExplicit
+      : inferCosmeticCategory(key, defaultCategory);
+
+    const name = (explicitName && explicitName.trim()) || key
       .replace(/^unlock_/, '')
       .replace(/_/g, ' ')
       .replace(/\b\w/g, c => c.toUpperCase());
 
-    return { key, category, name, is_active: true };
+    return { key, category, name, is_active: is_active !== false };
   });
 };
 
@@ -93,7 +152,7 @@ export default function AdminDashboard() {
   const { logout } = useAuth();
   const { success: showSuccess, error: showError, info: showInfo, warn: showWarning } = useNotification();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'users' | 'sets' | 'base-accounts' | 'cosmetics' | 'vehicles' | 'presets' | 'logs'>('users');
+  const [activeTab, setActiveTab] = useState<'store' | 'users' | 'sets' | 'base-accounts' | 'tool-admin' | 'cosmetics' | 'vehicles' | 'presets' | 'logs'>('store');
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterText, setFilterText] = useState('');
@@ -125,18 +184,20 @@ export default function AdminDashboard() {
   // Bulk Cosmetic State
   const [bulkText, setBulkText] = useState('');
   const [defaultCategory, setDefaultCategory] = useState('avatar');
+  const [cosmeticCategoryFilter, setCosmeticCategoryFilter] = useState<string>('all');
 
   // User creation state
   const [userEmail, setUserEmail] = useState('');
   const [userPassword, setUserPassword] = useState('');
   const [userTelegram, setUserTelegram] = useState('');
 
-  // Set creation state
+  // Set creation & download state
   const [setLabel, setSetLabel] = useState('');
   const [setDesc, setSetDesc] = useState('');
   const [setJsonText, setSetJsonText] = useState('');
   const [dragActive, setDragActive] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [downloadingSetId, setDownloadingSetId] = useState<string | null>(null);
 
   // Vehicle Metadata State
   const [vDescId, setVDescId] = useState('');
@@ -179,22 +240,27 @@ export default function AdminDashboard() {
     });
   };
 
-  const handleCarCardFileUpload = async (seedKey: string, carName: string, file: File) => {
+  const handleCarCardFileUpload = async (seedKey: string, carName: string, file: File, descId?: string, carId?: string) => {
     if (!file) return;
     setUploadingSeedKey(seedKey);
     try {
       const publicUrl = await handleFileUploadToSupabase(file);
       setThumbnailDrafts(prev => ({ ...prev, [seedKey]: publicUrl }));
-      
-      // Save both profile-set specific key and global seed key
-      const profileSpecificKey = selectedVaultLabel ? `${selectedVaultLabel}:${seedKey}` : seedKey;
-      await axios.post('/api/admin/vehicles', {
-        desc_id: profileSpecificKey,
-        thumbnail_url: publicUrl
-      });
-      if (selectedVaultLabel) {
+
+      const keysToBind = Array.from(
+        new Set(
+          [
+            selectedVaultLabel ? `${selectedVaultLabel}:${seedKey}` : '',
+            descId || '',
+            seedKey,
+            carId || ''
+          ].filter(Boolean)
+        )
+      );
+
+      for (const bindKey of keysToBind) {
         await axios.post('/api/admin/vehicles', {
-          desc_id: seedKey,
+          desc_id: bindKey,
           thumbnail_url: publicUrl
         });
       }
@@ -241,7 +307,7 @@ export default function AdminDashboard() {
     if (!label) return;
     setLoadingVaultCars(true);
     try {
-      const res = await axios.get(`/api/reseller/profile-sets/${label}/cars`);
+      const res = await axios.get(`/api/reseller/profile-sets/${encodeURIComponent(label)}/cars`);
       const carsList = Array.isArray(res.data) ? res.data : (res.data?.cars || []);
       setSourceVaultCars(carsList);
       const initialDrafts: Record<string, string> = {};
@@ -271,22 +337,29 @@ export default function AdminDashboard() {
     }
   }, [selectedVaultLabel, activeTab]);
 
-  const handleSaveCarThumbnail = async (seedKey: string, carName: string) => {
+  const handleSaveCarThumbnail = async (seedKey: string, carName: string, descId?: string, carId?: string) => {
     const url = (thumbnailDrafts[seedKey] || '').trim();
     setSavingThumbnailSeed(seedKey);
     try {
-      const profileSpecificKey = selectedVaultLabel ? `${selectedVaultLabel}:${seedKey}` : seedKey;
-      await axios.post('/api/admin/vehicles', {
-        desc_id: profileSpecificKey,
-        thumbnail_url: url
-      });
-      if (selectedVaultLabel) {
+      const keysToBind = Array.from(
+        new Set(
+          [
+            selectedVaultLabel ? `${selectedVaultLabel}:${seedKey}` : '',
+            descId || '',
+            seedKey,
+            carId || ''
+          ].filter(Boolean)
+        )
+      );
+
+      for (const bindKey of keysToBind) {
         await axios.post('/api/admin/vehicles', {
-          desc_id: seedKey,
+          desc_id: bindKey,
           thumbnail_url: url
         });
       }
-      showSuccess(`Thumbnail assigned to ${carName} (Seed #${seedKey})`, "Thumbnail Saved");
+
+      showSuccess(`Thumbnail assigned to ${carName} (ID #${carId || seedKey})`, "Thumbnail Saved");
       setSourceVaultCars(prev => (Array.isArray(prev) ? prev : []).map(c => c.key === seedKey ? { ...c, thumbnail: url } : c));
       fetchData();
     } catch (err: any) {
@@ -297,7 +370,7 @@ export default function AdminDashboard() {
   };
 
   const fetchData = async (manual = false) => {
-    if (activeTab === 'presets') return;
+    if (activeTab === 'presets' || activeTab === 'tool-admin' || activeTab === 'store') return;
     setLoading(true);
     try {
       const endpoint = activeTab === 'sets' ? 'profile-sets' : 
@@ -381,6 +454,45 @@ export default function AdminDashboard() {
     setIsDeleteModalOpen(true);
   };
 
+  const handleDownloadProfileSet = async (setItem: any) => {
+    if (!setItem?.id) return;
+    setDownloadingSetId(setItem.id);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.get(`/api/admin/profile-sets/${encodeURIComponent(setItem.id)}/download`, {
+        responseType: 'blob',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const safeName = String(setItem.label || 'profile_set').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const blob = new Blob([res.data], { type: 'application/json' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${safeName}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showSuccess(`Downloaded "${setItem.label}" (${safeName}.json).`, "Download Complete");
+    } catch (err: any) {
+      let errMsg = "Failed to download profile set.";
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.error) errMsg = parsed.error;
+        } catch (_) {}
+      } else if (err?.response?.data?.error) {
+        errMsg = err.response.data.error;
+      } else if (err?.message) {
+        errMsg = err.message;
+      }
+      showError(errMsg, "Download Failed");
+    } finally {
+      setDownloadingSetId(null);
+    }
+  };
+
   const handleResetDevice = async (user: any) => {
     try {
       await axios.delete(`/api/admin/users/${user.id}/reset-device`);
@@ -410,6 +522,22 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleToggleCosmeticStatus = async (cosmetic: any) => {
+    try {
+      const nextState = cosmetic.is_active === false;
+      await axios.patch(`/api/admin/cosmetics/${cosmetic.id}`, {
+        is_active: nextState
+      });
+      setData(prev => prev.map(row => row.id === cosmetic.id ? { ...row, is_active: nextState } : row));
+      showSuccess(
+        `Cosmetic "${cosmetic.key}" marked ${nextState ? 'Active' : 'Offline'}.`,
+        "Cosmetic Updated"
+      );
+    } catch (err: any) {
+      showError(err.response?.data?.error || "Failed to update cosmetic status", "Update Error");
+    }
+  };
+
   const handleTestBaseAccount = async (account: any) => {
     setTestingBaseId(account.id);
     try {
@@ -432,18 +560,23 @@ export default function AdminDashboard() {
     try {
       if (activeTab === 'cosmetics') {
         await axios.delete(`/api/admin/cosmetics/${deleteTargetItem.id}`);
+        setData(prev => (Array.isArray(prev) ? prev.filter(x => x.id !== deleteTargetItem.id) : []));
         showSuccess(`Cosmetic key "${deleteTargetItem.key}" was successfully removed from databases.`, "Cosmetic Purged");
       } else if (activeTab === 'sets') {
         await axios.delete(`/api/admin/profile-sets/${deleteTargetItem.id}`);
+        setData(prev => (Array.isArray(prev) ? prev.filter(x => x.id !== deleteTargetItem.id) : []));
         showSuccess(`Profile set "${deleteTargetItem.label}" was successfully removed from cloud sync vaults.`, "Profile Set Destroyed");
       } else if (activeTab === 'base-accounts') {
         await axios.delete(`/api/admin/base-accounts/${deleteTargetItem.id}`);
+        setData(prev => (Array.isArray(prev) ? prev.filter(x => x.id !== deleteTargetItem.id) : []));
         showSuccess(`Base account "${deleteTargetItem.label}" was successfully deleted.`, "Base Account Removed");
       } else if (activeTab === 'users') {
         await axios.delete(`/api/admin/users/${deleteTargetItem.id}`);
+        setData(prev => (Array.isArray(prev) ? prev.filter(x => x.id !== deleteTargetItem.id) : []));
         showSuccess(`User account "${deleteTargetItem.email}" has been terminated and purged.`, "Access Revoked");
       } else if (activeTab === 'vehicles') {
         await axios.delete(`/api/admin/vehicles/${deleteTargetItem.desc_id}`);
+        setData(prev => (Array.isArray(prev) ? prev.filter(x => x.desc_id !== deleteTargetItem.desc_id) : []));
         showSuccess(`Vehicle metadata for "${deleteTargetItem.desc_id}" was deleted.`, "Metadata Purged");
       }
       setIsDeleteModalOpen(false);
@@ -465,11 +598,14 @@ export default function AdminDashboard() {
       if (activeTab === 'cosmetics') {
         if (cosmeticsTab === 'single') {
           if (!singleKey.trim()) throw new Error("Key is required");
-          await axios.post('/api/admin/cosmetics', {
+          const createRes = await axios.post('/api/admin/cosmetics', {
             key: singleKey.trim(),
             name: singleName.trim(),
             category: singleCategory
           });
+          if (createRes.data) {
+            setData(prev => [createRes.data, ...(Array.isArray(prev) ? prev.filter(x => x.key !== createRes.data.key) : [])]);
+          }
           showSuccess(`Cosmetic key "${singleKey.trim()}" created successfully.`, "Cosmetic Added");
         } else {
           const items = parseCosmeticsSource(bulkText, defaultCategory);
@@ -484,37 +620,50 @@ export default function AdminDashboard() {
         } catch (err) {
           throw new Error("Invalid profile JSON format.");
         }
-        await axios.post('/api/admin/profile-sets', {
+        const createRes = await axios.post('/api/admin/profile-sets', {
           label: setLabel.trim(),
           description: setDesc.trim(),
           file_content: parsedJson
         });
+        if (createRes.data) {
+          setData(prev => [createRes.data, ...(Array.isArray(prev) ? prev.filter(x => x.id !== createRes.data.id) : [])]);
+        }
         showSuccess(`Profile set "${setLabel.trim()}" uploaded and synchronized successfully.`, "Profile Set Created");
       } else if (activeTab === 'base-accounts') {
         if (!baseLabel.trim() || !baseEmail.trim() || !basePassword.trim()) {
           throw new Error("Label, Email, and Password are required for Base Accounts.");
         }
-        await axios.post('/api/admin/base-accounts', {
+        const createRes = await axios.post('/api/admin/base-accounts', {
           label: baseLabel.trim(),
           email: baseEmail.trim(),
           password: basePassword.trim(),
           description: baseDesc.trim()
         });
+        if (createRes.data) {
+          setData(prev => [createRes.data, ...(Array.isArray(prev) ? prev.filter(x => x.id !== createRes.data.id) : [])]);
+        }
         showSuccess(`Base source account "${baseLabel.trim()}" registered successfully!`, "Base Account Added");
       } else if (activeTab === 'users') {
         if (!userEmail.trim() || !userPassword) throw new Error("Email and Password are required.");
-        await axios.post('/api/auth/register', {
+        const createRes = await axios.post('/api/auth/register', {
           email: userEmail.trim(),
           password: userPassword,
           telegram_id: userTelegram.trim()
         });
+        const newUser = createRes.data?.user || createRes.data;
+        if (newUser && newUser.email) {
+          setData(prev => [newUser, ...(Array.isArray(prev) ? prev.filter(x => x.email !== newUser.email) : [])]);
+        }
         showSuccess(`Reseller account "${userEmail.trim()}" created successfully.`, "Reseller Access Authorized");
       } else if (activeTab === 'vehicles') {
         if (!vDescId.trim()) throw new Error("Vehicle ID is required.");
-        await axios.post('/api/admin/vehicles', {
+        const createRes = await axios.post('/api/admin/vehicles', {
           desc_id: vDescId.trim(),
           thumbnail_url: vThumbUrl.trim()
         });
+        if (createRes.data) {
+          setData(prev => [createRes.data, ...(Array.isArray(prev) ? prev.filter(x => x.desc_id !== createRes.data.desc_id) : [])]);
+        }
         showSuccess(`Metadata for vehicle "${vDescId.trim()}" updated successfully.`, "Vehicle Registry Updated");
       }
       
@@ -548,7 +697,7 @@ export default function AdminDashboard() {
   };
 
   const filteredData = data.filter(item => {
-    if (!filterText) return true;
+    if (!filterText && !(activeTab === 'cosmetics' && cosmeticCategoryFilter !== 'all')) return true;
     const term = filterText.toLowerCase();
     if (activeTab === 'users') {
       return item.email?.toLowerCase().includes(term) || item.role?.toLowerCase().includes(term);
@@ -560,6 +709,10 @@ export default function AdminDashboard() {
       return item.label?.toLowerCase().includes(term) || item.email?.toLowerCase().includes(term) || item.description?.toLowerCase().includes(term);
     }
     if (activeTab === 'cosmetics') {
+      if (cosmeticCategoryFilter !== 'all' && String(item.category || '').toLowerCase() !== cosmeticCategoryFilter) {
+        return false;
+      }
+      if (!term) return true;
       return item.key?.toLowerCase().includes(term) || item.name?.toLowerCase().includes(term) || item.category?.toLowerCase().includes(term);
     }
     if (activeTab === 'vehicles') {
@@ -605,9 +758,11 @@ export default function AdminDashboard() {
 
         <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
           {[
+            { id: 'store', name: 'Client Store', icon: Store },
             { id: 'users', name: 'User Directory', icon: Users },
             { id: 'sets', name: 'Profile Sets', icon: Files },
             { id: 'base-accounts', name: 'Base Accounts', icon: Server },
+            { id: 'tool-admin', name: 'Backup & Restore Admin', icon: Archive },
             { id: 'vehicles', name: 'Vehicle Registry', icon: Car },
             { id: 'presets', name: 'Currency Presets', icon: Coins },
             { id: 'cosmetics', name: 'Cosmetic Vault', icon: Palette },
@@ -632,7 +787,15 @@ export default function AdminDashboard() {
           ))}
         </nav>
 
-        <div className="p-4 border-t border-[#1a1a1a]">
+        <div className="p-4 border-t border-[#1a1a1a] space-y-1.5">
+          <Link
+            to="/"
+            onClick={() => setSidebarOpen(false)}
+            className="w-full flex items-center gap-3 px-4 py-2.5 text-white/60 hover:text-[#d4af37] hover:bg-[#111] rounded-lg font-medium text-sm transition-all"
+          >
+            <ExternalLink className="w-4 h-4" />
+            View Client Store
+          </Link>
           <button 
             onClick={() => {
               setSidebarOpen(false);
@@ -668,17 +831,31 @@ export default function AdminDashboard() {
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
             <div>
-              <h1 className="text-2xl md:text-3xl font-serif italic text-white tracking-tight capitalize">{activeTab.replace('-', ' ')} Protocol</h1>
-              <p className="text-white/30 mt-1 text-xs md:text-sm italic">Managing system integrity and reseller directives.</p>
+              <h1 className="text-2xl md:text-3xl font-serif italic text-white tracking-tight capitalize">
+                {activeTab === 'store'
+                  ? 'Client Storefront & Access Control'
+                  : activeTab === 'tool-admin'
+                  ? 'Backup & Restore Tool Administration'
+                  : `${activeTab.replace('-', ' ')} Protocol`}
+              </h1>
+              <p className="text-white/30 mt-1 text-xs md:text-sm italic">
+                {activeTab === 'store'
+                  ? 'Control which profile sets and tools appear in the client store, manage reseller access, pricing, and client orders.'
+                  : activeTab === 'tool-admin'
+                  ? 'Administer Backup & Restore privileges, inspect global backup snapshots, download saves, and execute restores.'
+                  : 'Managing system integrity and reseller directives.'}
+              </p>
             </div>
             <div className="flex gap-3 justify-end">
-              <button 
-                onClick={() => fetchData(true)}
-                className="w-11 h-11 flex items-center justify-center bg-[#111] border border-[#1a1a1a] rounded-lg text-white/40 hover:text-[#d4af37] transition-all shadow-xl"
-              >
-                <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin text-[#d4af37]' : ''}`} />
-              </button>
-              {activeTab !== 'logs' && activeTab !== 'presets' && (
+              {activeTab !== 'store' && (
+                <button 
+                  onClick={() => fetchData(true)}
+                  className="w-11 h-11 flex items-center justify-center bg-[#111] border border-[#1a1a1a] rounded-lg text-white/40 hover:text-[#d4af37] transition-all shadow-xl"
+                >
+                  <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin text-[#d4af37]' : ''}`} />
+                </button>
+              )}
+              {activeTab !== 'logs' && activeTab !== 'presets' && activeTab !== 'tool-admin' && activeTab !== 'store' && (
                 <button 
                   onClick={() => { 
                     setModalError(null); 
@@ -704,8 +881,12 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          {activeTab === 'presets' ? (
+          {activeTab === 'store' ? (
+            <StoreControlManager />
+          ) : activeTab === 'presets' ? (
             <CurrencyPresetManager />
+          ) : activeTab === 'tool-admin' ? (
+            <ToolAdministrationManager />
           ) : (
           <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
 
@@ -763,6 +944,29 @@ export default function AdminDashboard() {
                     </button>
                   </div>
                 )}
+                {activeTab === 'cosmetics' && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {['all', 'avatar', 'banner', 'frame', 'plate', 'emoji', 'rim'].map((cat) => {
+                      const count = cat === 'all'
+                        ? data.length
+                        : data.filter((d) => String(d.category || '').toLowerCase() === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCosmeticCategoryFilter(cat)}
+                          className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border transition-all ${
+                            cosmeticCategoryFilter === cat
+                              ? 'bg-[#d4af37] text-black border-[#d4af37]'
+                              : 'bg-[#050505] text-white/50 border-[#222] hover:text-white'
+                          }`}
+                        >
+                          {cat} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <span className="text-[10px] font-mono text-[#d4af37] bg-[#d4af37]/10 px-2.5 py-1 rounded uppercase tracking-wider hidden lg:inline">Status: Synchronized</span>
               </div>
             </div>
@@ -790,8 +994,9 @@ export default function AdminDashboard() {
                       {sourceVaultCars
                         .filter(car => 
                           car.name.toLowerCase().includes(filterText.toLowerCase()) || 
-                          car.key.includes(filterText) || 
-                          car.descId.toLowerCase().includes(filterText.toLowerCase())
+                          car.key.toLowerCase().includes(filterText.toLowerCase()) || 
+                          car.descId.toLowerCase().includes(filterText.toLowerCase()) ||
+                          String(car.id || '').toLowerCase().includes(filterText.toLowerCase())
                         )
                         .map((car) => {
                           const currentUrl = thumbnailDrafts[car.key] !== undefined ? thumbnailDrafts[car.key] : (car.thumbnail || '');
@@ -815,7 +1020,7 @@ export default function AdminDashboard() {
                                     </div>
                                   )}
                                   <div className="absolute top-2 left-2 bg-black/80 backdrop-blur-md px-2 py-0.5 rounded border border-white/10 text-[9px] font-mono text-[#d4af37] font-bold">
-                                    SEED #{car.key}
+                                    ID #{car.id || car.key}
                                   </div>
                                 </div>
 
@@ -846,7 +1051,7 @@ export default function AdminDashboard() {
                                     className="hidden" 
                                     onChange={(e) => {
                                       const file = e.target.files?.[0];
-                                      if (file) handleCarCardFileUpload(car.key, car.name, file);
+                                      if (file) handleCarCardFileUpload(car.key, car.name, file, car.descId, car.id);
                                       e.target.value = '';
                                     }}
                                   />
@@ -875,7 +1080,7 @@ export default function AdminDashboard() {
 
                                   <button
                                     type="button"
-                                    onClick={() => handleSaveCarThumbnail(car.key, car.name)}
+                                    onClick={() => handleSaveCarThumbnail(car.key, car.name, car.descId, car.id)}
                                     disabled={savingThumbnailSeed === car.key}
                                     className="px-3.5 py-2 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold text-xs uppercase tracking-wider rounded-lg transition-all flex items-center justify-center shrink-0 shadow-lg"
                                     title="Save Thumbnail Link"
@@ -1007,11 +1212,31 @@ export default function AdminDashboard() {
                       )}
                       {activeTab === 'cosmetics' && (
                         <>
-                          <td className="px-8 py-4 text-white font-semibold">{item.key}</td>
+                          <td className="px-8 py-4 text-white font-semibold">
+                            <div className="flex flex-col gap-0.5">
+                              <span>{item.key}</span>
+                              {item.key && !String(item.key).startsWith('unlock_') && (
+                                <span className="text-[10px] font-mono text-[#d4af37]/70">
+                                  BP Key: unlock_{item.key}
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-8 py-4">{item.name || '-'}</td>
                           <td className="px-8 py-4 text-[#d4af37]/60 uppercase tracking-widest text-[9px]">{item.category}</td>
                           <td className="px-8 py-4 text-center">
-                             <span className="text-[10px] uppercase">{item.is_active ? 'Active' : 'Offline'}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCosmeticStatus(item)}
+                              className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase tracking-wider border transition-all ${
+                                item.is_active !== false
+                                  ? 'bg-green-950/30 text-green-400 border-green-800/50 hover:bg-green-950/50'
+                                  : 'bg-red-950/30 text-red-400 border-red-800/50 hover:bg-red-950/50'
+                              }`}
+                              title="Click to toggle Active / Offline"
+                            >
+                              {item.is_active !== false ? 'Active' : 'Offline'}
+                            </button>
                           </td>
                         </>
                       )}
@@ -1047,7 +1272,23 @@ export default function AdminDashboard() {
                         </>
                       )}
                       {activeTab !== 'logs' && (
-                        <td className="px-4 md:px-8 py-3 text-right">
+                        <td className="px-4 md:px-8 py-3 text-right whitespace-nowrap">
+                          {activeTab === 'sets' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadProfileSet(item)}
+                              disabled={downloadingSetId === item.id}
+                              className="px-3 py-1.5 rounded-lg font-bold text-xs inline-flex items-center gap-1.5 bg-[#d4af37]/10 hover:bg-[#d4af37]/20 border border-[#d4af37]/30 text-[#d4af37] hover:text-white active:scale-95 transition-all mr-2 disabled:opacity-50"
+                              title="Download Profile Set JSON"
+                            >
+                              {downloadingSetId === item.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>{downloadingSetId === item.id ? 'Downloading...' : 'Download'}</span>
+                            </button>
+                          )}
                           {activeTab === 'users' && (
                             <>
                               <button 
@@ -1219,6 +1460,7 @@ export default function AdminDashboard() {
                               <option value="frame">Frame</option>
                               <option value="plate">Plate</option>
                               <option value="emoji">Emoji</option>
+                              <option value="rim">Rim</option>
                             </select>
                           </div>
                         </div>
@@ -1228,7 +1470,7 @@ export default function AdminDashboard() {
                             <AlertCircle className="w-5 h-5 text-[#d4af37]/80 shrink-0 mt-0.5" />
                             <div className="space-y-1">
                               <p className="font-bold text-white">How does Source Sync work?</p>
-                              <p className="leading-relaxed">Pasted source lists or raw JSON payloads (containing a list of cosmetic strings, like <code className="font-mono text-[10px] bg-[#050505] px-1 text-[#d4af37]">"cosmetic_keys": [...]</code>) are fully parsed instantly. Categories like <span className="text-white">plate</span>, <span className="text-white">avatar</span>, <span className="text-white">banner</span>, <span className="text-white">frame</span>, and <span className="text-white">emoji</span> are dynamically detected using prefix signatures.</p>
+                              <p className="leading-relaxed">Paste raw key lists, <code className="font-mono text-[10px] bg-[#050505] px-1 text-[#d4af37]">cosmetic_keys</code> arrays, <code className="font-mono text-[10px] bg-[#050505] px-1 text-[#d4af37]">battle_pass_event_rewards</code>, <code className="font-mono text-[10px] bg-[#050505] px-1 text-[#d4af37]">profile_customization_set</code>, or a full CarX profile JSON. Categories (<span className="text-white">avatar</span>, <span className="text-white">banner</span>, <span className="text-white">frame</span>, <span className="text-white">plate</span>, <span className="text-white">emoji</span>, <span className="text-white">rim</span>) are auto-detected.</p>
                             </div>
                           </div>
 
@@ -1244,6 +1486,7 @@ export default function AdminDashboard() {
                               <option value="frame">Frame</option>
                               <option value="plate">Plate</option>
                               <option value="emoji">Emoji</option>
+                              <option value="rim">Rim</option>
                             </select>
                           </div>
 

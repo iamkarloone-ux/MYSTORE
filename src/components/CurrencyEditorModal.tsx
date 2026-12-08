@@ -9,7 +9,8 @@ import {
   AlertCircle, 
   Zap, 
   Layers,
-  Info
+  Info,
+  Archive
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CurrencyPreset } from '../types';
@@ -118,12 +119,13 @@ export function getFormattedPresetTitle(preset: { name?: string; label?: string;
 interface CurrencyEditorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onExecute: (silver: number, gold: number, xp: number) => Promise<void> | void;
+  onExecute: (silver: number, gold: number, xp: number, saveBackup?: boolean) => Promise<void> | void;
   executing?: boolean;
+  backupRestoreEnabled?: boolean;
   initialSilver?: number;
   initialGold?: number;
   initialXp?: number;
-  result?: { status: 'success' | 'error'; message: string } | null;
+  result?: { status: 'success' | 'error'; message: string; steps?: string[] } | null;
 }
 
 export default function CurrencyEditorModal({
@@ -131,6 +133,7 @@ export default function CurrencyEditorModal({
   onClose,
   onExecute,
   executing = false,
+  backupRestoreEnabled = true,
   initialSilver = 100000,
   initialGold = 5000,
   initialXp = 1000,
@@ -139,6 +142,7 @@ export default function CurrencyEditorModal({
   const [silver, setSilver] = useState<number | ''>(initialSilver);
   const [gold, setGold] = useState<number | ''>(initialGold);
   const [xp, setXp] = useState<number | ''>(initialXp);
+  const [saveBackup, setSaveBackup] = useState<boolean>(false);
   
   const [presets, setPresets] = useState<CurrencyPreset[]>(DEFAULT_PRESETS);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -151,6 +155,7 @@ export default function CurrencyEditorModal({
       setSilver(initialSilver);
       setGold(initialGold);
       setXp(initialXp);
+      setSaveBackup(false);
       fetchPresets(initialSilver, initialGold, initialXp);
     }
   }, [isOpen, initialSilver, initialGold, initialXp]);
@@ -243,7 +248,7 @@ export default function CurrencyEditorModal({
     const finalSilver = silver === '' ? 0 : silver;
     const finalGold = gold === '' ? 0 : gold;
     const finalXp = xp === '' ? 0 : xp;
-    await onExecute(finalSilver, finalGold, finalXp);
+    await onExecute(finalSilver, finalGold, finalXp, saveBackup);
   };
 
   if (!isOpen) return null;
@@ -418,6 +423,24 @@ export default function CurrencyEditorModal({
               <span>Editing input values manually automatically deselects active presets.</span>
             </p>
 
+            {backupRestoreEnabled && (
+              <label className="flex items-center justify-between gap-3 cursor-pointer bg-[#121212] hover:bg-[#171717] px-3.5 py-2.5 rounded-xl border border-[#262626] transition-colors">
+                <div className="flex items-center gap-2.5">
+                  <Archive className="w-4 h-4 text-[#EAB308] shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold text-white">Save Backup Before Sync (Optional)</p>
+                    <p className="text-[10px] text-white/40">Archive current save into Backup Vault first</p>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={saveBackup}
+                  onChange={(e) => setSaveBackup(e.target.checked)}
+                  className="accent-[#EAB308] h-4 w-4 rounded cursor-pointer"
+                />
+              </label>
+            )}
+
             {/* Execute Button */}
             <button 
               type="submit"
@@ -437,23 +460,39 @@ export default function CurrencyEditorModal({
               )}
             </button>
 
-            {/* Status Message */}
+            {/* Status Message & Pipeline Activity Log */}
             {result && (
               <motion.div 
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`p-3.5 rounded-xl flex items-center gap-3 border text-xs font-mono ${
+                className={`p-3.5 rounded-xl border text-xs font-mono space-y-2.5 ${
                   result.status === 'success' 
                     ? 'bg-green-950/30 border-green-800/50 text-green-400' 
                     : 'bg-red-950/30 border-red-800/50 text-red-400'
                 }`}
               >
-                {result.status === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-green-400" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <div className="flex items-center gap-3">
+                  {result.status === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-green-400" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                  )}
+                  <span>{result.message}</span>
+                </div>
+                {result.steps && result.steps.length > 0 && (
+                  <div className="pt-2 border-t border-white/10">
+                    <p className="text-[10px] uppercase tracking-widest text-white/50 font-bold mb-1.5">
+                      Pipeline Activity Log ({result.steps.length} steps)
+                    </p>
+                    <div className="bg-black/60 border border-white/10 rounded-lg p-2.5 max-h-36 overflow-y-auto space-y-1 text-[10px] text-white/75">
+                      {result.steps.map((step, i) => (
+                        <div key={i} className="leading-relaxed break-words">
+                          {step}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
-                <span>{result.message}</span>
               </motion.div>
             )}
           </form>
@@ -476,6 +515,15 @@ export default function CurrencyEditorModal({
             value: selectedPresetId 
               ? getFormattedPresetTitle(presets.find(p => p.id === selectedPresetId) || {}) 
               : 'Custom Values' 
+          },
+          {
+            label: 'Sync Pipeline',
+            value: 'Direct CarX 1.25.0 Sync'
+          },
+          {
+            label: 'Pre-Sync Backup',
+            value: saveBackup ? 'Enabled (Save to Vault)' : 'Skipped (Optional)',
+            highlight: saveBackup
           }
         ]}
       />
