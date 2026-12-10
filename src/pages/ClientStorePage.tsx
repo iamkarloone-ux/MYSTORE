@@ -188,6 +188,13 @@ const PAYMENT_OPTIONS = [
   'Bank / Wise Transfer',
 ];
 
+const isFerrariF40BanRiskCar = (car: { descId?: string; key?: string; name?: string }) => {
+  const norm = `${car.descId || ''} ${car.key || ''} ${car.name || ''}`
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return norm.includes('ferrarif40') || norm.includes('ferrari40');
+};
+
 export default function ClientStorePage() {
   const { user } = useAuth();
   const { success: showSuccess, error: showError } = useNotification();
@@ -259,6 +266,8 @@ export default function ClientStorePage() {
   const [injectionSourceFilter, setInjectionSourceFilter] = useState<string>('all');
   const [injectionSearchQuery, setInjectionSearchQuery] = useState<string>('');
   const [injectionMaxOut, setInjectionMaxOut] = useState<boolean>(false);
+  const [ferrariBanRiskAccepted, setFerrariBanRiskAccepted] = useState<boolean>(false);
+  const [pendingBanRiskCar, setPendingBanRiskCar] = useState<InjectableCatalogCar | null>(null);
 
   // Profile Set Clone Account Setup Modal state (Account-first flow before payment)
   const [cloneModalPack, setCloneModalPack] = useState<StoreProfileSet | null>(null);
@@ -360,13 +369,19 @@ export default function ClientStorePage() {
   const openCarInjectorModal = async (tool: StoreToolService) => {
     setCarInjectorModalTool(tool);
     setInjectionSearchQuery('');
+    setPendingBanRiskCar(null);
     const existing = bag.find((i) => i.type === 'tool' && i.id === 'car_injector');
     if (existing?.selected_cars && existing.selected_cars.length > 0) {
       setSelectedInjectionUids(existing.selected_cars.map((c) => `${c.source_label}::${c.key}`));
       setInjectionMaxOut(Boolean(existing.max_out));
+      const hadFerrari40 = existing.selected_cars.some((c) =>
+        isFerrariF40BanRiskCar({ key: c.key, name: c.name })
+      );
+      setFerrariBanRiskAccepted(hadFerrari40);
     } else {
       setSelectedInjectionUids([]);
       setInjectionMaxOut(false);
+      setFerrariBanRiskAccepted(false);
     }
 
     if (injectableCars.length === 0 && !loadingInjectableCars) {
@@ -404,19 +419,57 @@ export default function ClientStorePage() {
     });
   }, [injectableCars, injectionSourceFilter, injectionSearchQuery]);
 
-  const toggleInjectionCarUid = (uid: string) => {
+  const selectedBanRiskCars = useMemo(() => {
+    return selectedInjectionUids
+      .map((uid) => injectableCars.find((c) => c.uid === uid))
+      .filter((c): c is InjectableCatalogCar => Boolean(c && isFerrariF40BanRiskCar(c)));
+  }, [selectedInjectionUids, injectableCars]);
+
+  const toggleInjectionCarUid = (car: InjectableCatalogCar) => {
+    const isAlreadySelected = selectedInjectionUids.includes(car.uid);
+    if (isAlreadySelected) {
+      setSelectedInjectionUids((prev) => prev.filter((u) => u !== car.uid));
+      return;
+    }
+    if (isFerrariF40BanRiskCar(car) && !ferrariBanRiskAccepted) {
+      setPendingBanRiskCar(car);
+      return;
+    }
+    setSelectedInjectionUids((prev) => [...prev, car.uid]);
+  };
+
+  const handleConfirmAddBanRiskCar = () => {
+    if (!pendingBanRiskCar) return;
+    setFerrariBanRiskAccepted(true);
     setSelectedInjectionUids((prev) =>
-      prev.includes(uid) ? prev.filter((u) => u !== uid) : [...prev, uid]
+      prev.includes(pendingBanRiskCar.uid) ? prev : [...prev, pendingBanRiskCar.uid]
     );
+    setPendingBanRiskCar(null);
+  };
+
+  const handleRemoveAllBanRiskCars = () => {
+    const riskUids = new Set(selectedBanRiskCars.map((c) => c.uid));
+    setSelectedInjectionUids((prev) => prev.filter((u) => !riskUids.has(u)));
+    setFerrariBanRiskAccepted(false);
+    setPendingBanRiskCar(null);
   };
 
   const handleSelectAllFilteredCars = () => {
-    const visibleUids = filteredInjectableCars.map((c) => c.uid);
-    setSelectedInjectionUids((prev) => Array.from(new Set([...prev, ...visibleUids])));
+    const safeVisibleUids = filteredInjectableCars
+      .filter((c) => !isFerrariF40BanRiskCar(c))
+      .map((c) => c.uid);
+    setSelectedInjectionUids((prev) => Array.from(new Set([...prev, ...safeVisibleUids])));
   };
 
   const handleConfirmCarInjector = (openCheckout = true) => {
     if (!carInjectorModalTool) return;
+    if (selectedBanRiskCars.length > 0 && !ferrariBanRiskAccepted) {
+      showError(
+        'Please acknowledge the Ferrari F40 (ferrarif40) ban-risk warning or remove it from your selection before continuing.',
+        'Ban Risk Guard'
+      );
+      return;
+    }
     const chosenCars: SelectedInjectionCarItem[] = selectedInjectionUids
       .map((uid) => {
         const matched = injectableCars.find((c) => c.uid === uid);
@@ -2504,14 +2557,19 @@ export default function ClientStorePage() {
                   {filteredInjectableCars.map((car) => {
                     const isSelected = selectedInjectionUids.includes(car.uid);
                     const imgFailed = failedImages[`inj:${car.uid}`];
+                    const isBanRisk = isFerrariF40BanRiskCar(car);
                     return (
                       <button
                         key={car.uid}
                         type="button"
-                        onClick={() => toggleInjectionCarUid(car.uid)}
+                        onClick={() => toggleInjectionCarUid(car)}
                         className={`text-left rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-[#d4af37]/10 border-[#d4af37] ring-1 ring-[#d4af37]/40'
+                            ? isBanRisk
+                              ? 'bg-red-950/35 border-red-500 ring-1 ring-red-500/50'
+                              : 'bg-[#d4af37]/10 border-[#d4af37] ring-1 ring-[#d4af37]/40'
+                            : isBanRisk
+                            ? 'bg-red-950/15 border-red-900/60 hover:border-red-500/70'
                             : 'bg-[#0b0b0e] border-zinc-800/80 hover:border-zinc-700'
                         }`}
                       >
@@ -2532,10 +2590,18 @@ export default function ClientStorePage() {
                               <span className="text-[10px] font-mono text-zinc-600">{car.descId}</span>
                             </div>
                           )}
+                          {isBanRisk && (
+                            <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-red-600/95 text-white text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 shadow">
+                              <AlertCircle className="w-3 h-3 shrink-0" />
+                              <span>Ban Risk</span>
+                            </div>
+                          )}
                           <div
                             className={`absolute top-2.5 right-2.5 w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${
                               isSelected
-                                ? 'bg-[#d4af37] border-[#d4af37] text-zinc-950'
+                                ? isBanRisk
+                                  ? 'bg-red-500 border-red-500 text-white'
+                                  : 'bg-[#d4af37] border-[#d4af37] text-zinc-950'
                                 : 'bg-black/70 border-zinc-600 text-transparent'
                             }`}
                           >
@@ -2550,9 +2616,15 @@ export default function ClientStorePage() {
                             </span>
                           </div>
                           <p className="text-[11px] text-zinc-500 truncate">{car.source_name}</p>
-                          <p className="text-[11px] text-zinc-400 font-mono truncate">
-                            Eng {car.specs.engine} · Body {car.specs.body} · Trans {car.specs.transmission}
-                          </p>
+                          {isBanRisk ? (
+                            <p className="text-[11px] text-red-400 font-medium leading-snug">
+                              Warning: Injecting ferrari40 carries a high ban risk.
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-zinc-400 font-mono truncate">
+                              Eng {car.specs.engine} · Body {car.specs.body} · Trans {car.specs.transmission}
+                            </p>
+                          )}
                         </div>
                       </button>
                     );
@@ -2560,6 +2632,37 @@ export default function ClientStorePage() {
                 </div>
               )}
             </div>
+
+            {/* Active Ban-Risk Guard Banner when Ferrari F40 (ferrarif40) is selected */}
+            {selectedBanRiskCars.length > 0 && (
+              <div className="px-4 sm:px-6 py-3.5 bg-red-950/60 border-t border-red-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-300">
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                    <span>High Ban Risk Guard — Ferrari F40 (ferrari40) Selected</span>
+                  </div>
+                  <p className="text-xs text-red-200/90 leading-relaxed">
+                    Adding <strong>Ferrari F40 (ferrari40)</strong> to your account can trigger an anti-cheat ban in CarX Street 1.25.0. Remove it for safe delivery or confirm below that you accept the risk.
+                  </p>
+                  <label className="inline-flex items-center gap-2 pt-0.5 text-xs font-medium text-white cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={ferrariBanRiskAccepted}
+                      onChange={(e) => setFerrariBanRiskAccepted(e.target.checked)}
+                      className="accent-red-500 w-3.5 h-3.5 rounded cursor-pointer"
+                    />
+                    <span>I understand the ban risk of adding Ferrari F40 (ferrari40) and want to proceed anyway</span>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRemoveAllBanRiskCars}
+                  className="px-3.5 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-xs font-semibold text-red-200 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+                >
+                  Remove Ferrari F40 (Safe)
+                </button>
+              </div>
+            )}
 
             {/* Footer */}
             <div className="px-4 sm:px-6 py-4 border-t border-zinc-800 bg-[#0d0d10] flex flex-wrap items-center justify-between gap-3">
@@ -2583,7 +2686,10 @@ export default function ClientStorePage() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedInjectionUids.length === 0}
+                  disabled={
+                    selectedInjectionUids.length === 0 ||
+                    (selectedBanRiskCars.length > 0 && !ferrariBanRiskAccepted)
+                  }
                   onClick={() => handleConfirmCarInjector(false)}
                   className="px-3.5 py-2 border border-zinc-700 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-200 hover:text-white text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2592,7 +2698,10 @@ export default function ClientStorePage() {
                 </button>
                 <button
                   type="button"
-                  disabled={selectedInjectionUids.length === 0}
+                  disabled={
+                    selectedInjectionUids.length === 0 ||
+                    (selectedBanRiskCars.length > 0 && !ferrariBanRiskAccepted)
+                  }
                   onClick={() => handleConfirmCarInjector(true)}
                   className="px-4 py-2 bg-[#d4af37] hover:bg-[#e0bd4c] disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2603,6 +2712,59 @@ export default function ClientStorePage() {
                 </button>
               </div>
             </div>
+
+            {/* Immediate Guard Confirmation Dialog when clicking Ferrari F40 (ferrari40) */}
+            {pendingBanRiskCar && (
+              <div
+                className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+                onClick={() => setPendingBanRiskCar(null)}
+              >
+                <div
+                  className="w-full max-w-md bg-[#131114] border border-red-500/60 rounded-2xl p-6 space-y-4 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/40 flex items-center justify-center shrink-0">
+                      <AlertCircle className="w-5 h-5 text-red-400" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-mono uppercase tracking-wider text-red-400 font-semibold">
+                        Account Safety Guard
+                      </p>
+                      <h4 className="font-serif text-lg font-semibold text-white mt-0.5">
+                        Ban Risk Warning: {pendingBanRiskCar.name}
+                      </h4>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    You selected <strong className="text-white">{pendingBanRiskCar.name}</strong> (
+                    <span className="font-mono text-red-300">{pendingBanRiskCar.descId}</span>). Injecting{' '}
+                    <span className="font-mono text-red-300">ferrari40</span> into a CarX Street 1.25.0 account carries a high risk of triggering an anti-cheat ban.
+                  </p>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    We strongly recommend keeping this car unselected to protect your account. Do you still want to add it at your own risk?
+                  </p>
+
+                  <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPendingBanRiskCar(null)}
+                      className="px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      Keep Account Safe (Skip Car)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmAddBanRiskCar}
+                      className="px-4 py-2.5 rounded-lg bg-red-950/80 hover:bg-red-900/80 border border-red-500/60 text-red-200 text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      I Accept the Ban Risk — Add Car
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

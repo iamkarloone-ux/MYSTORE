@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Search, Check, Info, Gauge, Zap, Cog, Activity, Loader2 } from 'lucide-react';
+import { X, Search, Check, Info, Gauge, Zap, Cog, Activity, Loader2, AlertCircle } from 'lucide-react';
 
 interface CarSpec {
   engine: string;
@@ -27,6 +27,13 @@ interface CarSelectionModalProps {
   loading?: boolean;
 }
 
+const isFerrariF40BanRiskCar = (car: { descId?: string; key?: string; name?: string }) => {
+  const norm = `${car.descId || ''} ${car.key || ''} ${car.name || ''}`
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return norm.includes('ferrarif40') || norm.includes('ferrari40');
+};
+
 const CarSelectionModal: React.FC<CarSelectionModalProps> = ({ 
   isOpen, 
   onClose, 
@@ -36,10 +43,15 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
 }) => {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [banRiskAccepted, setBanRiskAccepted] = useState(false);
+  const [pendingBanRiskCar, setPendingBanRiskCar] = useState<CarData | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedKeys(cars.map(c => c.key));
+      // Automatically exclude high ban-risk cars (ferrari40 / ferrarif40) from default selection
+      setSelectedKeys(cars.filter(c => !isFerrariF40BanRiskCar(c)).map(c => c.key));
+      setBanRiskAccepted(false);
+      setPendingBanRiskCar(null);
     }
   }, [isOpen, cars]);
 
@@ -53,14 +65,42 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
     );
   });
 
-  const toggleCar = (key: string) => {
-    setSelectedKeys(prev => 
-      prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
-    );
+  const selectedBanRiskCars = useMemo(() => {
+    return cars.filter(c => selectedKeys.includes(c.key) && isFerrariF40BanRiskCar(c));
+  }, [cars, selectedKeys]);
+
+  const toggleCar = (car: CarData) => {
+    const isAlreadySelected = selectedKeys.includes(car.key);
+    if (isAlreadySelected) {
+      setSelectedKeys(prev => prev.filter(k => k !== car.key));
+      return;
+    }
+    if (isFerrariF40BanRiskCar(car) && !banRiskAccepted) {
+      setPendingBanRiskCar(car);
+      return;
+    }
+    setSelectedKeys(prev => [...prev, car.key]);
   };
 
-  const selectAll = () => setSelectedKeys(cars.map(c => c.key));
-  const clearAll = () => setSelectedKeys([]);
+  const confirmAddBanRiskCar = () => {
+    if (!pendingBanRiskCar) return;
+    setBanRiskAccepted(true);
+    setSelectedKeys(prev => prev.includes(pendingBanRiskCar.key) ? prev : [...prev, pendingBanRiskCar.key]);
+    setPendingBanRiskCar(null);
+  };
+
+  const removeBanRiskCars = () => {
+    const riskKeys = new Set(selectedBanRiskCars.map(c => c.key));
+    setSelectedKeys(prev => prev.filter(k => !riskKeys.has(k)));
+    setBanRiskAccepted(false);
+    setPendingBanRiskCar(null);
+  };
+
+  const selectAll = () => setSelectedKeys(cars.filter(c => !isFerrariF40BanRiskCar(c)).map(c => c.key));
+  const clearAll = () => {
+    setSelectedKeys([]);
+    setBanRiskAccepted(false);
+  };
 
   if (!isOpen) return null;
 
@@ -119,7 +159,7 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
                 onClick={selectAll}
                 className="flex-1 sm:flex-none px-3 py-1.5 text-[10px] uppercase tracking-wider font-bold bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-white transition-all"
               >
-                Select All
+                Select All (Safe)
               </button>
               <button 
                 onClick={clearAll}
@@ -150,22 +190,29 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {filteredCars.map(car => {
                   const isSelected = selectedKeys.includes(car.key);
+                  const isBanRisk = isFerrariF40BanRiskCar(car);
                   return (
                     <motion.button
                       key={car.key}
                       whileHover={{ scale: 1.01 }}
                       whileTap={{ scale: 0.99 }}
-                      onClick={() => toggleCar(car.key)}
+                      onClick={() => toggleCar(car)}
                       className={`group relative flex items-start p-4 rounded-xl border transition-all text-left ${
                         isSelected 
-                          ? 'bg-[#d4af37]/5 border-[#d4af37]/30' 
+                          ? isBanRisk
+                            ? 'bg-red-950/30 border-red-500/60'
+                            : 'bg-[#d4af37]/5 border-[#d4af37]/30' 
+                          : isBanRisk
+                          ? 'bg-red-950/15 border-red-900/50 hover:border-red-500/60'
                           : 'bg-white/[0.02] border-white/5 hover:border-white/10'
                       }`}
                     >
                       {/* Selection Badge */}
                       <div className={`absolute top-3 right-3 w-5 h-5 rounded-full border flex items-center justify-center transition-all ${
                         isSelected 
-                          ? 'bg-[#d4af37] border-[#d4af37] text-black scale-110 shadow-[0_0_15px_rgba(212,175,55,0.3)]' 
+                          ? isBanRisk
+                            ? 'bg-red-500 border-red-500 text-white scale-110'
+                            : 'bg-[#d4af37] border-[#d4af37] text-black scale-110 shadow-[0_0_15px_rgba(212,175,55,0.3)]' 
                           : 'border-white/20 text-transparent'
                       }`}>
                         <Check className="w-3 h-3 stroke-[4]" />
@@ -192,9 +239,16 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
 
                       {/* Info */}
                       <div className="flex-1 min-w-0 pr-6">
-                        <h3 className={`font-bold truncate transition-colors ${isSelected ? 'text-white' : 'text-white/70 group-hover:text-white'}`}>
-                          {car.name}
-                        </h3>
+                        <div className="flex items-center gap-2">
+                          <h3 className={`font-bold truncate transition-colors ${isSelected ? 'text-white' : 'text-white/70 group-hover:text-white'}`}>
+                            {car.name}
+                          </h3>
+                          {isBanRisk && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-600/90 text-white text-[9px] font-bold uppercase tracking-wider shrink-0">
+                              Ban Risk
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-2 mb-2 font-mono text-[9px]">
                           <span className="bg-[#d4af37]/10 text-[#d4af37] px-1.5 py-0.5 rounded border border-[#d4af37]/20 font-bold">
                             ID #{car.id || car.key}
@@ -204,29 +258,35 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
                           </span>
                         </div>
                         
-                        {/* Specs Grid */}
-                        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <Gauge className="w-3 h-3 text-[#d4af37]/60" />
-                            <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Engine:</span>
-                            <span className="text-[9px] text-white/80">{car.specs.engine}</span>
+                        {isBanRisk ? (
+                          <p className="text-[10px] text-red-400 font-semibold leading-snug">
+                            Warning: Injecting ferrari40 carries a high risk of account ban.
+                          </p>
+                        ) : (
+                          /* Specs Grid */
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <Gauge className="w-3 h-3 text-[#d4af37]/60" />
+                              <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Engine:</span>
+                              <span className="text-[9px] text-white/80">{car.specs.engine}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Cog className="w-3 h-3 text-[#d4af37]/60" />
+                              <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Trans:</span>
+                              <span className="text-[9px] text-white/80">{car.specs.transmission}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Activity className="w-3 h-3 text-[#d4af37]/60" />
+                              <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Susp:</span>
+                              <span className="text-[9px] text-white/80">{car.specs.suspension}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Info className="w-3 h-3 text-[#d4af37]/60" />
+                              <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Body:</span>
+                              <span className="text-[9px] text-white/80">{car.specs.body}</span>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <Cog className="w-3 h-3 text-[#d4af37]/60" />
-                            <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Trans:</span>
-                            <span className="text-[9px] text-white/80">{car.specs.transmission}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Activity className="w-3 h-3 text-[#d4af37]/60" />
-                            <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Susp:</span>
-                            <span className="text-[9px] text-white/80">{car.specs.suspension}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Info className="w-3 h-3 text-[#d4af37]/60" />
-                            <span className="text-[9px] text-white/40 uppercase font-bold tracking-wider">Body:</span>
-                            <span className="text-[9px] text-white/80">{car.specs.body}</span>
-                          </div>
-                        </div>
+                        )}
                       </div>
                     </motion.button>
                   );
@@ -234,6 +294,34 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Active Ban-Risk Guard Banner */}
+          {selectedBanRiskCars.length > 0 && (
+            <div className="px-6 py-3 bg-red-950/60 border-t border-red-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-red-300 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>Ban Risk Guard — Ferrari F40 (ferrari40) Selected</span>
+                </p>
+                <label className="inline-flex items-center gap-2 text-xs text-white cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={banRiskAccepted}
+                    onChange={(e) => setBanRiskAccepted(e.target.checked)}
+                    className="accent-red-500 w-3.5 h-3.5 rounded cursor-pointer"
+                  />
+                  <span>I understand injecting Ferrari F40 (ferrari40) carries a ban risk and want to proceed</span>
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={removeBanRiskCars}
+                className="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-xs font-bold text-red-200 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Remove Ferrari F40 (Safe)
+              </button>
+            </div>
+          )}
 
           {/* Footer */}
           <div className="p-6 bg-[#0f0f0f] border-t border-white/5 flex items-center justify-between">
@@ -245,13 +333,62 @@ const CarSelectionModal: React.FC<CarSelectionModalProps> = ({
             </button>
             <button 
               onClick={() => onConfirm(selectedKeys)}
-              disabled={selectedKeys.length === 0}
+              disabled={selectedKeys.length === 0 || (selectedBanRiskCars.length > 0 && !banRiskAccepted)}
               className="px-8 py-2.5 bg-[#d4af37] hover:bg-[#c5a02e] disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold rounded-xl text-sm transition-all shadow-[0_0_20px_rgba(212,175,55,0.2)] flex items-center gap-2"
             >
               Inject {selectedKeys.length} Vehicles
               <Zap className="w-4 h-4 fill-current" />
             </button>
           </div>
+
+          {/* Immediate Guard Confirmation Dialog */}
+          {pendingBanRiskCar && (
+            <div
+              className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setPendingBanRiskCar(null)}
+            >
+              <div
+                className="w-full max-w-md bg-[#131114] border border-red-500/60 rounded-2xl p-6 space-y-4 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/40 flex items-center justify-center shrink-0">
+                    <AlertCircle className="w-5 h-5 text-red-400" />
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-mono uppercase tracking-wider text-red-400 font-semibold">
+                      Account Safety Guard
+                    </p>
+                    <h4 className="text-base font-bold text-white mt-0.5">
+                      Ban Risk Warning: {pendingBanRiskCar.name}
+                    </h4>
+                  </div>
+                </div>
+
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  Injecting <strong className="text-white">{pendingBanRiskCar.name}</strong> (
+                  <span className="font-mono text-red-300">{pendingBanRiskCar.descId}</span>) into a CarX Street 1.25.0 account carries a high risk of triggering an anti-cheat ban.
+                </p>
+
+                <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingBanRiskCar(null)}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Keep Account Safe (Skip Car)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmAddBanRiskCar}
+                    className="px-4 py-2 rounded-lg bg-red-950/80 hover:bg-red-900/80 border border-red-500/60 text-red-200 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    I Accept Ban Risk — Add Car
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </motion.div>
       </div>
     </AnimatePresence>
