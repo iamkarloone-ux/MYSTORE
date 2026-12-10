@@ -1,0 +1,260 @@
+{
+  "store_name": "CarX Street KarloWorks",
+  "hero_headline": "Curated CarX Street Garages & Account Services",
+  "hero_subheadline": "Verified CarX Street 1.25.0 vehicle collections, currency top-ups, and full map unlocks delivered straight to your cloud account.",
+  "currency_symbol": "₱",
+  "contact_label": "Message Support",
+  "contact_url": "https://m.me/lark.abalunan.1",
+  "store_enabled": true,
+  "gcash_number": "+63 912 396 3204",
+  "gcash_name": "Karl Abalunan (KA•L A.)",
+  "gcash_qr_url": "",
+  "payment_instructions": "Send the exact order total via GCash Express Send to +63 912 396 3204 — Karl Abalunan (masked on GCash as KA•L A.), then upload your completed GCash receipt screenshot below for instant AI verification.",
+  "ai_verification_enabled": true,
+  "auto_fulfill_enabled": true,
+  "openrouter_model": "google/gemini-2.5-flash",
+  "openrouter_fallback_models": [
+    "google/gemini-2.5-flash",
+    "openai/gpt-4o-mini",
+    "qwen/qwen2.5-vl-72b-instruct",
+    "meta-llama/llama-3.2-11b-vision-instruct:free",
+    "google/gemini-2.0-flash-001"
+  ],
+  "receipt_purge_timezone": "Asia/Manila",
+  "currency_pack_silver": 1600000,
+  "currency_pack_gold": 1750,
+  "currency_pack_xp": 0,
+  "silver_price_per_million": 0.2,
+  "gold_price_per_thousand": 0.1,
+  "currency_min_price": 30,
+  "currency_max_silver": 500000000,
+  "currency_max_gold": 500000,
+  "currency_packages": [
+    {
+      "id": "tier_30",
+      "price": 30,
+      "silver": 1600000,
+      "gold": 1750,
+      "enabled": true
+    },
+    {
+      "id": "tier_50",
+      "price": 50,
+      "silver": 2500000,
+      "gold": 2900,
+      "enabled": true
+    },
+    {
+      "id": "tier_70",
+      "price": 70,
+      "silver": 4000000,
+      "gold": 4000,
+      "enabled": true
+    },
+    {
+      "id": "tier_100",
+      "price": 100,
+      "silver": 6000000,
+      "gold": 6000,
+      "enabled": true
+    },
+    {
+      "id": "tier_135",
+      "price": 135,
+      "silver": 8000000,
+      "gold": 8000,
+      "enabled": true
+    },
+    {
+      "id": "tier_160",
+      "price": 160,
+      "silver": 10000000,
+      "gold": 10000,
+      "enabled": true
+    }
+  ],
+  "tools": {
+    "car_injector": {
+      "id": "car_injector",
+      "name": "Custom Car Injection",
+      "category": "garage",
+      "description": "Add specific tuned vehicles from our curated collections directly into your existing garage.",
+      "price": 100,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "wipe_and_clone": {
+      "id": "wipe_and_clone",
+      "name": "Full Account Setup & Clone",
+      "category": "account",
+      "description": "Complete turnkey CarX Street 1.25.0 garage transfer onto a fresh or existing account.",
+      "price": 25,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "currency_edit": {
+      "id": "currency_edit",
+      "name": "Silver & Gold Top-Up",
+      "category": "currency",
+      "description": "Safe server-aligned Silver and Gold top-up packages within CarX 1.25.0 limits.",
+      "price": 10,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "max_xp_boost": {
+      "id": "max_xp_boost",
+      "name": "Max Level XP Boost (93,000 XP)",
+      "category": "account",
+      "description": "Boost your driver profile straight to Max Level with 93,000 XP synced directly to CarX Street 1.25.0 cloud.",
+      "price": 20,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "map_unlocker": {
+      "id": "map_unlocker",
+      "name": "All Maps & Apartments Unlock",
+      "category": "unlocks",
+      "description": "Unlock every Sunset City district, club location, showroom, and apartment slot.",
+      "price": 150,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "avatar_banner_frame_unlocker": {
+      "id": "avatar_banner_frame_unlocker",
+      "name": "Avatars, Banners & Frames",
+      "category": "unlocks",
+      "description": "Unlock exclusive profile avatars, banners, and collector frames across Battle Pass tiers.",
+      "price": 160,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "plate_unlocker": {
+      "id": "plate_unlocker",
+      "name": "Custom License Plates",
+      "category": "unlocks",
+      "description": "Unlock all special edition number plates for every vehicle in your garage.",
+      "price": 150,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "battle_pass": {
+      "id": "battle_pass",
+      "name": "Street Pass 1k+ EP Boost",
+      "category": "currency",
+      "description": "Complete Street Pass milestones with 1,000+ EP points and task progression.",
+      "price": 10,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "inventory_injector": {
+      "id": "inventory_injector",
+      "name": "Elite Tuning & Rims Pack",
+      "category": "garage",
+      "description": "Stock your inventory with top-stage engine, suspension, transmission parts, and rims.",
+      "price": 8,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "nomaps_bug_fixer": {
+      "id": "nomaps_bug_fixer",
+      "name": "Profile & No-Maps Repair",
+      "category": "account",
+      "description": "Repair corrupted saves, stuck loading screens, orphan cars, and missing map zones.",
+      "price": 7,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "emoji_unlocker": {
+      "id": "emoji_unlocker",
+      "name": "Chat Emojis Unlock",
+      "category": "unlocks",
+      "description": "Unlock Battle Pass chat emoji rewards with safe standard slot alignment.",
+      "price": 150,
+      "store_visible": true,
+      "reseller_enabled": true
+    },
+    "part_remover": {
+      "id": "part_remover",
+      "name": "Custom Body Part Strip",
+      "category": "garage",
+      "description": "Remove specific exterior styling parts, spoilers, hoods, or underglow cleanly.",
+      "price": 5,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "cooldown_bypass": {
+      "id": "cooldown_bypass",
+      "name": "Delivery Cooldown Reset",
+      "category": "account",
+      "description": "Reset active delivery mission timers across Sunset City.",
+      "price": 4,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "statistics_edit": {
+      "id": "statistics_edit",
+      "name": "Profile Stats Customizer",
+      "category": "account",
+      "description": "Customize driven distance, recorded top speed, and total playtime statistics.",
+      "price": 5,
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "backup_and_restore": {
+      "id": "backup_and_restore",
+      "name": "Cloud Profile Backup & Restore",
+      "category": "account",
+      "description": "Archive a complete cloud snapshot of your garage and restore whenever needed.",
+      "price": 6,
+      "store_visible": false,
+      "reseller_enabled": true
+    }
+  },
+  "profile_sets": {
+    "fb_firstsetsp1": {
+      "label": "fb_firstsetsp1",
+      "display_name": "Street Pack 01 — JDM & Euro Collection",
+      "description": "45 tuned street and drift vehicles ready for CarX Street 1.25.0.",
+      "price": 25,
+      "cover_image": "/assets/store/pack_jdm_legends.jpg",
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "fb_secondsetsp1": {
+      "label": "fb_secondsetsp1",
+      "display_name": "Street Pack 02 — Exotic & Grand Touring",
+      "description": "32 supercars, grand tourers, and high-tier street builds.",
+      "price": 20,
+      "cover_image": "/assets/store/pack_supercar_vault.jpg",
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "fb_thirdsetsp1": {
+      "label": "fb_thirdsetsp1",
+      "display_name": "Street Pack 03 — Porsche & Skyline Icons",
+      "description": "16 iconic Porsche, Skyline, and Silvia tuner builds.",
+      "price": 15,
+      "cover_image": "/assets/store/pack_street_builds.jpg",
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "fb_fourthsetsp1": {
+      "label": "fb_fourthsetsp1",
+      "display_name": "Street Pack 04 — Track & Muscle Essentials",
+      "description": "8 focused track weapons including Supra, Viper, and Vantage builds.",
+      "price": 10,
+      "cover_image": "/assets/store/pack_euro_gt.jpg",
+      "store_visible": false,
+      "reseller_enabled": true
+    },
+    "quarantine_jersonmagnaye20_at_gmail_com_20260915_170702": {
+      "label": "quarantine_jersonmagnaye20_at_gmail_com_20260915_170702",
+      "display_name": "Quarantine Jersonmagnaye20 At Gmail Com 20260915 170702",
+      "description": "Curated CarX Street 1.25.0 vehicle collection.",
+      "price": 15,
+      "cover_image": "/assets/store/pack_jdm_legends.jpg",
+      "store_visible": false,
+      "reseller_enabled": false
+    }
+  }
+}

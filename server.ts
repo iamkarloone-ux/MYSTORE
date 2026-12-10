@@ -11,7 +11,11 @@ import dotenv from "dotenv";
 import crypto from "crypto";
 import { supabaseAdmin } from "./src/lib/supabase.ts";
 import { notifyAdmin, notifyAdminPhoto, notifyReseller } from "./src/lib/telegram.ts";
-import { verifyPaymentReceiptWithOpenRouter, ReceiptVerificationResult } from "./src/lib/openrouterReceiptVerifier.ts";
+import {
+  verifyPaymentReceiptWithOpenRouter,
+  ReceiptVerificationResult,
+  DEFAULT_OPENROUTER_FALLBACK_MODELS,
+} from "./src/lib/openrouterReceiptVerifier.ts";
 import { getAccountSession, uploadProfile, recreateAndRestoreAccount, pushPartUpdate, fetchCarsStorage, pushAccountCars } from "./src/lib/carx/network.ts";
 import { autocompleteBattlePass } from "./src/lib/carx/battlepass.ts";
 import * as modifiers from "./src/lib/carx/modifiers.ts";
@@ -26,6 +30,7 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(cookieParser());
 app.use(cors());
+app.use("/assets/store/uploads", express.static(path.join(process.cwd(), "public", "assets", "store", "uploads")));
 
 // --- Auth Middleware ---
 const authenticate = async (req: Request, res: Response, next: NextFunction) => {
@@ -800,10 +805,18 @@ const deletePresetHandler = async (req: Request, res: Response) => {
 app.delete("/api/presets/:id", authenticate, isAdmin, deletePresetHandler);
 app.delete("/api/admin/presets/:id", authenticate, isAdmin, deletePresetHandler);
 
-// --- Base Accounts Store & API Routes (with Supabase DB & Storage Synchronization) ---
+// --- Base Accounts Store & API Routes (with Supabase DB, Storage & Local Fallback Synchronization) ---
 let localBaseAccounts: any[] = [];
+const BASE_ACCOUNTS_LOCAL_FILE = path.join(process.cwd(), "data", "base_accounts.json");
+const BASE_ACCOUNT_SNAPSHOTS_DIR = path.join(process.cwd(), "data", "base_account_snapshots");
 
 async function syncBaseAccountsToSupabaseStorage(accounts: any[]) {
+  try {
+    const dir = path.dirname(BASE_ACCOUNTS_LOCAL_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(BASE_ACCOUNTS_LOCAL_FILE, JSON.stringify(accounts, null, 2), "utf-8");
+  } catch (_) {}
+
   try {
     const jsonStr = JSON.stringify(accounts, null, 2);
     await supabaseAdmin.storage
@@ -821,6 +834,16 @@ async function loadBaseAccountsFromSupabase(force = false) {
   if (!force && localBaseAccounts.length > 0) {
     return localBaseAccounts;
   }
+
+  try {
+    if (localBaseAccounts.length === 0 && fs.existsSync(BASE_ACCOUNTS_LOCAL_FILE)) {
+      const localParsed = JSON.parse(fs.readFileSync(BASE_ACCOUNTS_LOCAL_FILE, "utf-8"));
+      if (Array.isArray(localParsed) && localParsed.length > 0) {
+        localBaseAccounts = localParsed;
+      }
+    }
+  } catch (_) {}
+
   try {
     // 1. Try fetching from Supabase database table
     const { data: dbData, error: dbError } = await supabaseAdmin
@@ -830,8 +853,11 @@ async function loadBaseAccountsFromSupabase(force = false) {
 
     if (!dbError && dbData && dbData.length > 0) {
       const map = new Map<string, any>();
-      for (const a of dbData) map.set(a.id, a);
       for (const a of localBaseAccounts) map.set(a.id, a);
+      for (const a of dbData) {
+        const existing = map.get(a.id) || {};
+        map.set(a.id, { ...existing, ...a });
+      }
       localBaseAccounts = Array.from(map.values()).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
       // Background sync to storage
       syncBaseAccountsToSupabaseStorage(localBaseAccounts).catch(() => {});
@@ -850,9 +876,10 @@ async function loadBaseAccountsFromSupabase(force = false) {
         const map = new Map<string, any>();
         for (const a of parsed) map.set(a.id, a);
         // Retain any newly created or in-memory accounts that might not yet be reflected in storage cache
-        for (const a of localBaseAccounts) map.set(a.id, a);
+        for (const a of localBaseAccounts) map.set(a.id, { ...(map.get(a.id) || {}), ...a });
         localBaseAccounts = Array.from(map.values()).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
         console.log(`[Supabase Storage] Restored/merged ${localBaseAccounts.length} base accounts from storage backup.`);
+        syncBaseAccountsToSupabaseStorage(localBaseAccounts).catch(() => {});
         return localBaseAccounts;
       }
     }
@@ -1196,6 +1223,7 @@ interface StoreProfileSetControl {
   description: string;
   price: number;
   cover_image: string;
+  gallery_images?: string[];
   store_visible: boolean;
   reseller_enabled: boolean;
 }
@@ -1216,10 +1244,14 @@ interface StoreConfig {
   contact_label: string;
   contact_url: string;
   store_enabled: boolean;
+  gcash_number: string;
+  gcash_name: string;
+  gcash_qr_url: string;
   payment_instructions: string;
   ai_verification_enabled: boolean;
   auto_fulfill_enabled: boolean;
   openrouter_model: string;
+  openrouter_fallback_models: string[];
   receipt_purge_timezone: string;
   currency_pack_silver: number;
   currency_pack_gold: number;
@@ -1240,6 +1272,7 @@ interface StoreOrderItem {
   name: string;
   price: number;
   quantity: number;
+  clone_mode?: "wipe_and_clone" | "inject_only";
   currency_package_id?: string;
   custom_silver?: number;
   custom_gold?: number;
@@ -1251,6 +1284,8 @@ interface StoreOrderAiVerification {
   detected_currency: string;
   reference_number: string;
   payment_provider: string;
+  recipient_name?: string;
+  recipient_number?: string;
   confidence: number;
   reason: string;
   model_used: string;
@@ -1283,6 +1318,7 @@ interface StoreOrder {
   status: "pending" | "processing" | "completed" | "cancelled";
   created_at: string;
   receipt_id?: string | null;
+  receipt_sha256?: string | null;
   receipt_purged_at?: string | null;
   telegram_forwarded?: boolean;
   ai_verification?: StoreOrderAiVerification;
@@ -1367,10 +1403,19 @@ const DEFAULT_STORE_TOOLS: Record<string, StoreToolControl> = {
   },
   currency_edit: {
     id: "currency_edit",
-    name: "Silver, Gold & XP Top-Up",
+    name: "Silver & Gold Top-Up",
     category: "currency",
-    description: "Safe server-aligned Silver, Gold, and driver XP boost within CarX 1.25.0 limits.",
+    description: "Safe server-aligned Silver and Gold top-up packages within CarX 1.25.0 limits.",
     price: 10,
+    store_visible: true,
+    reseller_enabled: true,
+  },
+  max_xp_boost: {
+    id: "max_xp_boost",
+    name: "Max Level XP Boost (93,000 XP)",
+    category: "account",
+    description: "Boost your driver profile straight to Max Level with 93,000 XP synced directly to CarX Street 1.25.0 cloud.",
+    price: 20,
     store_visible: true,
     reseller_enabled: true,
   },
@@ -1486,19 +1531,23 @@ const DEFAULT_CURRENCY_PACKAGES: CurrencyPackage[] = [
 
 function createDefaultStoreConfig(): StoreConfig {
   return {
-    store_name: "CarX Street Atelier",
+    store_name: "CarX Street KarloWorks",
     hero_headline: "Curated CarX Street Garages & Account Services",
     hero_subheadline:
       "Verified CarX Street 1.25.0 vehicle collections, currency top-ups, and full map unlocks delivered straight to your cloud account.",
     currency_symbol: "₱",
     contact_label: "Message Support",
-    contact_url: "",
+    contact_url: "https://m.me/lark.abalunan.1",
     store_enabled: true,
+    gcash_number: "+63 912 396 3204",
+    gcash_name: "Karl Abalunan (KA•L A.)",
+    gcash_qr_url: "",
     payment_instructions:
-      "Send the exact order total via GCash, PayPal, Wise, or USDT, then upload your completed payment receipt screenshot below for instant AI verification.",
+      "Send the exact order total via GCash Express Send to +63 912 396 3204 — Karl Abalunan (masked on GCash as KA•L A.), then upload your completed GCash receipt screenshot below for instant AI verification.",
     ai_verification_enabled: true,
     auto_fulfill_enabled: true,
     openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
+    openrouter_fallback_models: [...DEFAULT_OPENROUTER_FALLBACK_MODELS],
     receipt_purge_timezone: process.env.RECEIPT_PURGE_TIMEZONE || "Asia/Manila",
     currency_pack_silver: 1_600_000,
     currency_pack_gold: 1_750,
@@ -1573,11 +1622,13 @@ function mergeStoreConfig(raw: any): StoreConfig {
   const mergedTools: Record<string, StoreToolControl> = {};
   for (const [id, defTool] of Object.entries(base.tools)) {
     const saved = raw.tools?.[id];
+    const savedName =
+      typeof saved?.name === "string" && saved.name.trim() ? saved.name.trim().slice(0, 80) : defTool.name;
     mergedTools[id] = {
       ...defTool,
       ...(saved && typeof saved === "object"
         ? {
-            name: typeof saved.name === "string" && saved.name.trim() ? saved.name.trim().slice(0, 80) : defTool.name,
+            name: id === "currency_edit" && savedName === "Silver, Gold & XP Top-Up" ? defTool.name : savedName,
             description:
               typeof saved.description === "string" && saved.description.trim()
                 ? saved.description.trim().slice(0, 240)
@@ -1601,6 +1652,7 @@ function mergeStoreConfig(raw: any): StoreConfig {
         description: typeof saved.description === "string" ? saved.description.trim().slice(0, 260) : "",
         price: Number.isFinite(Number(saved.price)) && Number(saved.price) >= 0 ? Number(saved.price) : 15,
         cover_image: sanitizeCoverImage(saved.cover_image, DEFAULT_STORE_PACK_COVERS[0]),
+        gallery_images: sanitizeGalleryImages(saved.gallery_images),
         store_visible: saved.store_visible !== undefined ? Boolean(saved.store_visible) : true,
         reseller_enabled: saved.reseller_enabled !== undefined ? Boolean(saved.reseller_enabled) : true,
       };
@@ -1644,7 +1696,10 @@ function mergeStoreConfig(raw: any): StoreConfig {
       : base.currency_symbol;
 
   return {
-    store_name: typeof raw.store_name === "string" && raw.store_name.trim() ? raw.store_name.trim().slice(0, 60) : base.store_name,
+    store_name:
+      typeof raw.store_name === "string" && raw.store_name.trim() && raw.store_name.trim() !== "CarX Street Atelier"
+        ? raw.store_name.trim().slice(0, 60)
+        : base.store_name,
     hero_headline:
       typeof raw.hero_headline === "string" && raw.hero_headline.trim() ? raw.hero_headline.trim().slice(0, 120) : base.hero_headline,
     hero_subheadline:
@@ -1656,8 +1711,26 @@ function mergeStoreConfig(raw: any): StoreConfig {
       typeof raw.contact_label === "string" && raw.contact_label.trim() ? raw.contact_label.trim().slice(0, 40) : base.contact_label,
     contact_url: sanitizeContactUrl(raw.contact_url),
     store_enabled: raw.store_enabled !== undefined ? Boolean(raw.store_enabled) : true,
+    gcash_number:
+      typeof raw.gcash_number === "string" && raw.gcash_number.trim()
+        ? raw.gcash_number.trim().slice(0, 40)
+        : base.gcash_number,
+    gcash_name:
+      typeof raw.gcash_name === "string" && raw.gcash_name.trim()
+        ? raw.gcash_name.trim().slice(0, 60)
+        : base.gcash_name,
+    gcash_qr_url:
+      typeof raw.gcash_qr_url === "string" &&
+      (raw.gcash_qr_url.startsWith("/assets/") ||
+        /^https?:\/\//i.test(raw.gcash_qr_url) ||
+        /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(raw.gcash_qr_url)) &&
+      raw.gcash_qr_url.length < 2_500_000
+        ? raw.gcash_qr_url.trim()
+        : "",
     payment_instructions:
-      typeof raw.payment_instructions === "string" && raw.payment_instructions.trim()
+      typeof raw.payment_instructions === "string" &&
+      raw.payment_instructions.trim() &&
+      !raw.payment_instructions.includes("GCash, PayPal, Wise, or USDT")
         ? raw.payment_instructions.trim().slice(0, 600)
         : base.payment_instructions,
     ai_verification_enabled:
@@ -1668,6 +1741,15 @@ function mergeStoreConfig(raw: any): StoreConfig {
       typeof raw.openrouter_model === "string" && raw.openrouter_model.trim()
         ? raw.openrouter_model.trim().slice(0, 120)
         : base.openrouter_model,
+    openrouter_fallback_models: Array.isArray(raw.openrouter_fallback_models)
+      ? Array.from(
+          new Set<string>(
+            raw.openrouter_fallback_models
+              .map((m: any) => (typeof m === "string" ? m.trim().slice(0, 120) : ""))
+              .filter(Boolean)
+          )
+        ).slice(0, 10)
+      : base.openrouter_fallback_models,
     receipt_purge_timezone: sanitizeTimeZone(raw.receipt_purge_timezone, base.receipt_purge_timezone),
     currency_pack_silver:
       Number.isFinite(Number(raw.currency_pack_silver)) && Number(raw.currency_pack_silver) >= 0
@@ -1763,16 +1845,25 @@ function calculateCustomCurrencyQuote(
 
 function sanitizeContactUrl(raw: any): string {
   const val = typeof raw === "string" ? raw.trim().slice(0, 200) : "";
-  if (!val) return "";
+  if (!val) return "https://m.me/lark.abalunan.1";
   if (/^https?:\/\//i.test(val)) return val;
+  if (/^(m\.me|t\.me|wa\.me|facebook\.com|fb\.com)\//i.test(val)) return `https://${val}`;
   if (val.startsWith("@")) return `https://t.me/${val.slice(1).replace(/[^a-zA-Z0-9_]/g, "")}`;
-  return "";
+  return "https://m.me/lark.abalunan.1";
 }
 
 function sanitizeCoverImage(raw: any, fallback: string): string {
-  const val = typeof raw === "string" ? raw.trim().slice(0, 300) : "";
+  const val = typeof raw === "string" ? raw.trim() : "";
   if (!val) return fallback;
-  if (val.startsWith("/assets/") || /^https?:\/\//i.test(val)) return val;
+  if (val.length <= 1000 && (val.startsWith("/assets/") || /^https?:\/\//i.test(val))) {
+    return val;
+  }
+  if (
+    val.length <= 2_500_000 &&
+    /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(val)
+  ) {
+    return val;
+  }
   return fallback;
 }
 
@@ -1782,6 +1873,18 @@ function escapeHtml(text: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function sanitizeGalleryImages(raw: any): string[] {
+  if (!Array.isArray(raw)) return [];
+  const result: string[] = [];
+  for (const item of raw.slice(0, 30)) {
+    const clean = sanitizeCoverImage(item, "");
+    if (clean && !result.includes(clean)) {
+      result.push(clean);
+    }
+  }
+  return result;
 }
 
 function getProfileSetControl(label: string, index = 0, rawDescription?: string | null): StoreProfileSetControl {
@@ -1797,6 +1900,7 @@ function getProfileSetControl(label: string, index = 0, rawDescription?: string 
       ...saved,
       label,
       cover_image: sanitizeCoverImage(saved.cover_image, fallbackCover),
+      gallery_images: sanitizeGalleryImages(saved.gallery_images),
     };
   }
 
@@ -1808,8 +1912,66 @@ function getProfileSetControl(label: string, index = 0, rawDescription?: string 
     description: defaults?.description || cleanRawDesc || "Curated CarX Street 1.25.0 vehicle collection.",
     price: defaults?.price ?? 15,
     cover_image: fallbackCover,
+    gallery_images: [],
     store_visible: defaults?.store_visible ?? true,
     reseller_enabled: defaults?.reseller_enabled ?? true,
+  };
+}
+
+function getBaseAccountStoreControl(acc: any, index = 0): StoreProfileSetControl {
+  const label = String(acc?.label || acc?.id || `Account_${index + 1}`).trim();
+  const id = String(acc?.id || label).trim();
+  const saved = storeConfig.profile_sets[label] || storeConfig.profile_sets[id];
+  const defaultCover = DEFAULT_STORE_PACK_COVERS[index % DEFAULT_STORE_PACK_COVERS.length];
+  const gallery = sanitizeGalleryImages(
+    Array.isArray(saved?.gallery_images) && saved.gallery_images.length > 0
+      ? saved.gallery_images
+      : acc?.gallery_images
+  );
+  const fallbackCover = sanitizeCoverImage(acc?.cover_image || gallery[0], defaultCover);
+  const cleanRawDesc = String(acc?.description || "")
+    .replace(/\s*\|\s*Source:\s*[^)]+/gi, "")
+    .trim();
+  const defaultPrice =
+    Number.isFinite(Number(acc?.price)) && Number(acc?.price) >= 0 ? Number(acc.price) : 150;
+
+  if (saved) {
+    const resolvedCover = sanitizeCoverImage(
+      saved.cover_image && !DEFAULT_STORE_PACK_COVERS.includes(saved.cover_image)
+        ? saved.cover_image
+        : acc?.cover_image || gallery[0] || saved.cover_image,
+      fallbackCover
+    );
+    return {
+      label,
+      display_name:
+        saved.display_name && saved.display_name !== id
+          ? saved.display_name
+          : acc?.display_name || label.replace(/[_-]+/g, " "),
+      description:
+        saved.description ||
+        cleanRawDesc ||
+        "Ready-to-play CarX Street 1.25.0 source base account synced directly to your cloud login.",
+      price: Number.isFinite(Number(saved.price)) && Number(saved.price) >= 0 ? Number(saved.price) : defaultPrice,
+      cover_image: resolvedCover,
+      gallery_images: gallery,
+      store_visible: saved.store_visible !== undefined ? Boolean(saved.store_visible) : acc?.is_active !== false,
+      reseller_enabled:
+        saved.reseller_enabled !== undefined ? Boolean(saved.reseller_enabled) : acc?.is_active !== false,
+    };
+  }
+
+  return {
+    label,
+    display_name: acc?.display_name || label.replace(/[_-]+/g, " "),
+    description:
+      cleanRawDesc ||
+      "Ready-to-play CarX Street 1.25.0 source base account synced directly to your cloud login.",
+    price: defaultPrice,
+    cover_image: fallbackCover,
+    gallery_images: gallery,
+    store_visible: acc?.store_visible !== undefined ? Boolean(acc.store_visible) : acc?.is_active !== false,
+    reseller_enabled: acc?.is_active !== false,
   };
 }
 
@@ -1824,7 +1986,9 @@ function isToolEnabledForReseller(action: string): boolean {
 }
 
 function isProfileSetEnabledForReseller(label: string): boolean {
-  const saved = storeConfig.profile_sets[label];
+  const baseAcc = localBaseAccounts.find((a) => a.label === label || a.id === label);
+  if (baseAcc && baseAcc.is_active === false) return false;
+  const saved = storeConfig.profile_sets[label] || (baseAcc ? storeConfig.profile_sets[baseAcc.id] : undefined);
   if (!saved) return true;
   return saved.reseller_enabled !== false;
 }
@@ -1924,6 +2088,180 @@ async function saveStoreOrders(): Promise<void> {
   }
 }
 
+function extractVehicleSummaryFromSourceProfile(
+  sourceProfile: any,
+  fallbackDescription?: string
+): { vehicle_count: number; featured_models: string[] } {
+  let vehicleCount = 0;
+  const featured: string[] = [];
+  if (sourceProfile) {
+    const unwrappedObj = modifiers.unwrapProfilePayload(sourceProfile);
+    const unwrapped = unwrappedObj.profile;
+    const bundledCarsMap = unwrappedObj.bundledCars || {};
+    if (unwrapped?.format === 2 && unwrapped?.cars && !unwrapped.cars.items) {
+      const entries = Object.entries<any>(unwrapped.cars);
+      vehicleCount = entries.length;
+      for (const [key, entry] of entries) {
+        if (featured.length >= 4) break;
+        const descId = String(entry?.model || entry?.body?.__desc_id || key);
+        const mapped =
+          carNamesMap[descId.toLowerCase()] ||
+          descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        if (mapped && !featured.includes(mapped)) featured.push(mapped);
+      }
+    } else if (unwrapped?.cars?.items) {
+      const entries = Object.entries<any>(unwrapped.cars.items);
+      vehicleCount = entries.length;
+      for (const [key, item] of entries) {
+        if (featured.length >= 4) break;
+        let parsedExternal: any = null;
+        if (bundledCarsMap[key]) {
+          try {
+            parsedExternal = JSON.parse(bundledCarsMap[key]);
+          } catch (_) {}
+        }
+        const descId = String(parsedExternal?.__desc_id || item?.__desc_id || key);
+        const mapped =
+          carNamesMap[descId.toLowerCase()] ||
+          descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        if (mapped && !featured.includes(mapped)) featured.push(mapped);
+      }
+    }
+  } else if (fallbackDescription) {
+    const m = fallbackDescription.match(/(\d+)\s+Vehicle/i);
+    if (m) vehicleCount = parseInt(m[1], 10) || 0;
+  }
+  return { vehicle_count: vehicleCount, featured_models: featured };
+}
+
+const baseAccountSnapshotCache = new Map<
+  string,
+  {
+    bundle: any;
+    summary: { vehicle_count: number; featured_models: string[] };
+    cached_at: number;
+  }
+>();
+
+function getSafeBaseAccountSnapshotFile(idOrLabel: string): string {
+  const clean = String(idOrLabel || "base")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 80);
+  return path.join(BASE_ACCOUNT_SNAPSHOTS_DIR, `${clean}.json`);
+}
+
+async function loadBaseAccountSnapshot(baseAcc: any, forceLive = false): Promise<any | null> {
+  if (!baseAcc) return null;
+  const cacheKey = String(baseAcc.id || baseAcc.label || baseAcc.email || "");
+  if (!cacheKey) return null;
+
+  if (!forceLive) {
+    const mem = baseAccountSnapshotCache.get(cacheKey);
+    if (mem && Date.now() - mem.cached_at < 15 * 60 * 1000) {
+      return mem.bundle;
+    }
+    try {
+      const diskFile = getSafeBaseAccountSnapshotFile(cacheKey);
+      if (fs.existsSync(diskFile)) {
+        const parsed = JSON.parse(fs.readFileSync(diskFile, "utf-8"));
+        const summary = extractVehicleSummaryFromSourceProfile(parsed, baseAcc.description);
+        baseAccountSnapshotCache.set(cacheKey, {
+          bundle: parsed,
+          summary,
+          cached_at: Date.now(),
+        });
+        return parsed;
+      }
+    } catch (_) {}
+  }
+
+  if (baseAcc.email && baseAcc.password) {
+    try {
+      const session = await getAccountSession(String(baseAcc.email).trim(), String(baseAcc.password).trim(), false);
+      if (session?.profile) {
+        const carsStorage = await fetchCarsStorage(session.headers, true);
+        const bundle = { profile: session.profile, cars: carsStorage };
+        const summary = extractVehicleSummaryFromSourceProfile(bundle, baseAcc.description);
+        baseAccountSnapshotCache.set(cacheKey, {
+          bundle,
+          summary,
+          cached_at: Date.now(),
+        });
+
+        try {
+          if (!fs.existsSync(BASE_ACCOUNT_SNAPSHOTS_DIR)) {
+            fs.mkdirSync(BASE_ACCOUNT_SNAPSHOTS_DIR, { recursive: true });
+          }
+          fs.writeFileSync(getSafeBaseAccountSnapshotFile(cacheKey), JSON.stringify(bundle), "utf-8");
+        } catch (_) {}
+
+        baseAcc.vehicle_count = summary.vehicle_count;
+        baseAcc.featured_models = summary.featured_models;
+        return bundle;
+      }
+    } catch (err: any) {
+      console.warn(`[BaseAccountSnapshot] Could not fetch live snapshot for ${baseAcc.label}:`, err?.message);
+    }
+  }
+
+  // Fallback to cached memory or disk if live login failed
+  const memFallback = baseAccountSnapshotCache.get(cacheKey);
+  if (memFallback) return memFallback.bundle;
+  try {
+    const diskFile = getSafeBaseAccountSnapshotFile(cacheKey);
+    if (fs.existsSync(diskFile)) {
+      return JSON.parse(fs.readFileSync(diskFile, "utf-8"));
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function getBaseAccountSummary(baseAcc: any): Promise<{
+  vehicle_count: number;
+  featured_models: string[];
+}> {
+  const cacheKey = String(baseAcc?.id || baseAcc?.label || "");
+  const mem = baseAccountSnapshotCache.get(cacheKey);
+  if (mem) return mem.summary;
+
+  try {
+    const diskFile = getSafeBaseAccountSnapshotFile(cacheKey);
+    if (fs.existsSync(diskFile)) {
+      const parsed = JSON.parse(fs.readFileSync(diskFile, "utf-8"));
+      const summary = extractVehicleSummaryFromSourceProfile(parsed, baseAcc?.description);
+      baseAccountSnapshotCache.set(cacheKey, {
+        bundle: parsed,
+        summary,
+        cached_at: Date.now(),
+      });
+      return summary;
+    }
+  } catch (_) {}
+
+  if (typeof baseAcc?.vehicle_count === "number" && baseAcc.vehicle_count > 0) {
+    // Trigger background refresh without blocking response
+    loadBaseAccountSnapshot(baseAcc, false).catch(() => {});
+    return {
+      vehicle_count: baseAcc.vehicle_count,
+      featured_models: Array.isArray(baseAcc.featured_models) ? baseAcc.featured_models : [],
+    };
+  }
+
+  // Try quick live snapshot fetch (up to 3.5s) so newly added base accounts populate immediately
+  try {
+    const bundle = await Promise.race([
+      loadBaseAccountSnapshot(baseAcc, false),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+    ]);
+    if (bundle) {
+      return extractVehicleSummaryFromSourceProfile(bundle, baseAcc?.description);
+    }
+  } catch (_) {}
+
+  return extractVehicleSummaryFromSourceProfile(null, baseAcc?.description);
+}
+
 async function getProfileSetSummary(setRow: { label: string; storage_path: string; description?: string }): Promise<{
   vehicle_count: number;
   featured_models: string[];
@@ -1945,44 +2283,14 @@ async function getProfileSetSummary(setRow: { label: string; storage_path: strin
     } catch (_) {}
   }
 
-  let vehicleCount = 0;
-  const featured: string[] = [];
-  if (sourceProfile) {
-    const unwrapped = modifiers.unwrapProfilePayload(sourceProfile).profile;
-    if (unwrapped?.format === 2 && unwrapped?.cars && !unwrapped.cars.items) {
-      const entries = Object.entries<any>(unwrapped.cars);
-      vehicleCount = entries.length;
-      for (const [key, entry] of entries) {
-        if (featured.length >= 4) break;
-        const descId = String(entry?.model || entry?.body?.__desc_id || key);
-        const mapped =
-          carNamesMap[descId.toLowerCase()] ||
-          descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-        if (mapped && !featured.includes(mapped)) featured.push(mapped);
-      }
-    } else if (unwrapped?.cars?.items) {
-      const entries = Object.entries<any>(unwrapped.cars.items);
-      vehicleCount = entries.length;
-      for (const [key, item] of entries) {
-        if (featured.length >= 4) break;
-        const descId = String(item?.__desc_id || key);
-        const mapped =
-          carNamesMap[descId.toLowerCase()] ||
-          descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-        if (mapped && !featured.includes(mapped)) featured.push(mapped);
-      }
-    }
-  } else if (setRow.description) {
-    const m = setRow.description.match(/(\d+)\s+Vehicle/i);
-    if (m) vehicleCount = parseInt(m[1], 10) || 0;
-  }
+  const summary = extractVehicleSummaryFromSourceProfile(sourceProfile, setRow.description);
 
   profileSetPreviewCache.set(setRow.label, {
-    vehicle_count: vehicleCount,
-    featured_models: featured,
+    vehicle_count: summary.vehicle_count,
+    featured_models: summary.featured_models,
     cached_at: Date.now(),
   });
-  return { vehicle_count: vehicleCount, featured_models: featured };
+  return summary;
 }
 
 async function loadStoreReceipts(force = false): Promise<PaymentReceiptRecord[]> {
@@ -2273,6 +2581,7 @@ function startMidnightReceiptPurgeScheduler() {
 loadStoreConfig().catch(() => {});
 loadStoreOrders().catch(() => {});
 loadStoreReceipts().catch(() => {});
+loadBaseAccountsFromSupabase().catch(() => {});
 startMidnightReceiptPurgeScheduler();
 
 async function getAvailableProfileSetRows(): Promise<
@@ -2301,25 +2610,27 @@ async function getAvailableProfileSetRows(): Promise<
   }));
 }
 
-// Public Client Storefront Catalog (returns ONLY admin-enabled items, zero internal paths or source emails)
+// Public Client Storefront Catalog (returns ONLY admin-enabled Base Accounts & Tools, zero internal paths or source emails)
 app.get("/api/store/catalog", async (req, res) => {
   try {
     const cfg = await loadStoreConfig();
-    const setRows = await getAvailableProfileSetRows();
+    const baseAccounts = await loadBaseAccountsFromSupabase();
 
     const visibleSets = [];
-    for (let i = 0; i < setRows.length; i++) {
-      const row = setRows[i];
-      const ctrl = getProfileSetControl(row.label, i, row.description);
+    for (let i = 0; i < baseAccounts.length; i++) {
+      const acc = baseAccounts[i];
+      if (acc.is_active === false) continue;
+      const ctrl = getBaseAccountStoreControl(acc, i);
       if (!ctrl.store_visible) continue;
-      const summary = await getProfileSetSummary(row);
+      const summary = await getBaseAccountSummary(acc);
       visibleSets.push({
-        id: row.id,
-        label: row.label,
+        id: acc.id,
+        label: acc.label,
         display_name: ctrl.display_name,
         description: ctrl.description,
         price: ctrl.price,
         cover_image: ctrl.cover_image,
+        gallery_images: ctrl.gallery_images || [],
         vehicle_count: summary.vehicle_count,
         featured_models: summary.featured_models,
       });
@@ -2344,6 +2655,9 @@ app.get("/api/store/catalog", async (req, res) => {
         contact_label: cfg.contact_label,
         contact_url: cfg.contact_url,
         store_enabled: cfg.store_enabled,
+        gcash_number: cfg.gcash_number,
+        gcash_name: cfg.gcash_name,
+        gcash_qr_url: cfg.gcash_qr_url,
         payment_instructions: cfg.payment_instructions,
         ai_verification_enabled: cfg.ai_verification_enabled,
         auto_fulfill_enabled: cfg.auto_fulfill_enabled,
@@ -2367,7 +2681,7 @@ app.get("/api/store/catalog", async (req, res) => {
   }
 });
 
-// Public Storefront: Inspect cars inside a VISIBLE profile set (strictly blocks hidden sets)
+// Public Storefront: Inspect cars inside a VISIBLE Base Account (or fallback Profile Set)
 app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
   try {
     const cfg = await loadStoreConfig();
@@ -2376,31 +2690,52 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
     }
 
     const label = String(req.params.label || "").trim();
-    const setRows = await getAvailableProfileSetRows();
-
-    const idx = setRows.findIndex((r) => r.label === label);
-    if (idx < 0) return res.status(404).json({ error: "Profile set not found" });
-
-    const setRow = setRows[idx];
-    const ctrl = getProfileSetControl(setRow.label, idx, setRow.description);
-    if (!ctrl.store_visible) {
-      return res.status(404).json({ error: "Profile set is not available in the store" });
-    }
+    const baseAccounts = await loadBaseAccountsFromSupabase();
+    const baseIdx = baseAccounts.findIndex((a) => a.label === label || a.id === label);
 
     let sourceProfile: any = null;
-    try {
-      const { data: fileData, error: fileError } = await supabaseAdmin.storage
-        .from("profile-sets")
-        .download(setRow.storage_path);
-      if (!fileError && fileData) {
-        sourceProfile = JSON.parse(await fileData.text());
+    let resolvedLabel = label;
+    let resolvedDisplayName = label;
+
+    if (baseIdx >= 0) {
+      const baseAcc = baseAccounts[baseIdx];
+      const ctrl = getBaseAccountStoreControl(baseAcc, baseIdx);
+      if (baseAcc.is_active === false || !ctrl.store_visible) {
+        return res.status(404).json({ error: "Account is not available in the store" });
       }
-    } catch (_) {}
-    if (!sourceProfile) {
-      sourceProfile = loadDefaultProfileSetAsset(label);
-    }
-    if (!sourceProfile) {
-      return res.status(400).json({ error: "Unable to load vehicles for this pack" });
+      resolvedLabel = baseAcc.label;
+      resolvedDisplayName = ctrl.display_name;
+      sourceProfile = await loadBaseAccountSnapshot(baseAcc, false);
+      if (!sourceProfile) {
+        return res.status(400).json({ error: "Unable to load vehicles for this base account" });
+      }
+    } else {
+      const setRows = await getAvailableProfileSetRows();
+      const idx = setRows.findIndex((r) => r.label === label);
+      if (idx < 0) return res.status(404).json({ error: "Account not found" });
+
+      const setRow = setRows[idx];
+      const ctrl = getProfileSetControl(setRow.label, idx, setRow.description);
+      if (!ctrl.store_visible) {
+        return res.status(404).json({ error: "Account is not available in the store" });
+      }
+      resolvedLabel = setRow.label;
+      resolvedDisplayName = ctrl.display_name;
+
+      try {
+        const { data: fileData, error: fileError } = await supabaseAdmin.storage
+          .from("profile-sets")
+          .download(setRow.storage_path);
+        if (!fileError && fileData) {
+          sourceProfile = JSON.parse(await fileData.text());
+        }
+      } catch (_) {}
+      if (!sourceProfile) {
+        sourceProfile = loadDefaultProfileSetAsset(label);
+      }
+      if (!sourceProfile) {
+        return res.status(400).json({ error: "Unable to load vehicles for this pack" });
+      }
     }
 
     const thumbMap: Record<string, string> = {};
@@ -2465,7 +2800,7 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
           key,
           name: displayName,
           descId,
-          thumbnail: resolveThumb([`${label}:${key}`, `${label}:${descId}`, descId, key]),
+          thumbnail: resolveThumb([`${resolvedLabel}:${key}`, `${resolvedLabel}:${descId}`, descId, key]),
           specs: {
             engine: getStage(tuning, "0", "engine"),
             body: getStage(tuning, "1", "body"),
@@ -2498,7 +2833,7 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
           key,
           name: displayName,
           descId,
-          thumbnail: resolveThumb([`${label}:${key}`, `${label}:${descId}`, descId, key]),
+          thumbnail: resolveThumb([`${resolvedLabel}:${key}`, `${resolvedLabel}:${descId}`, descId, key]),
           specs: {
             engine: getStage(tuning, "0", "engine"),
             body: getStage(tuning, "1", "body"),
@@ -2510,8 +2845,8 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
     }
 
     res.json({
-      label: setRow.label,
-      display_name: ctrl.display_name,
+      label: resolvedLabel,
+      display_name: resolvedDisplayName,
       cars: carsList,
     });
   } catch (err: any) {
@@ -2520,6 +2855,13 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
 });
 
 async function loadSourceProfileForLabel(label: string): Promise<any | null> {
+  const baseAccounts = await loadBaseAccountsFromSupabase();
+  const baseAcc = baseAccounts.find((a) => a.label === label || a.id === label);
+  if (baseAcc) {
+    const bundle = await loadBaseAccountSnapshot(baseAcc, true);
+    if (bundle) return bundle;
+  }
+
   const setRows = await getAvailableProfileSetRows();
   const match = setRows.find((r) => r.label === label);
   if (match?.storage_path) {
@@ -2542,7 +2884,11 @@ async function fulfillStoreOrderOnCarXAccount(
   cfg: StoreConfig
 ): Promise<StoreOrderFulfillment> {
   const steps: StoreOrderFulfillmentStep[] = [];
-  const hasWipeClone = order.items.some((i) => i.type === "tool" && i.id === "wipe_and_clone");
+  const hasWipeClone = order.items.some(
+    (i) =>
+      (i.type === "tool" && i.id === "wipe_and_clone") ||
+      (i.type === "profile_set" && i.clone_mode !== "inject_only")
+  );
 
   let targetProfile: any;
   let headers: Record<string, string>;
@@ -2600,6 +2946,7 @@ async function fulfillStoreOrderOnCarXAccount(
   });
 
   const firstOrderedSetItem = orderedItems.find((i) => i.type === "profile_set");
+  let fullClonePerformed = false;
 
   for (const item of orderedItems) {
     try {
@@ -2608,6 +2955,48 @@ async function fulfillStoreOrderOnCarXAccount(
         if (!sourceProfile) {
           throw new Error(`Profile set '${item.id}' data could not be loaded.`);
         }
+
+        const shouldFullClone = item.clone_mode !== "inject_only" && !fullClonePerformed;
+        if (shouldFullClone) {
+          const targetExistingCars = await fetchCarsStorage(headers, true);
+          const cloned = modifiers.prepareWipeAndCloneData(
+            sourceProfile,
+            targetProfile,
+            null,
+            targetExistingCars,
+            getFallbackCatalogCars()
+          );
+          const pushRes = await pushAccountCars(
+            headers,
+            cloned.profile,
+            cloned.carsStorage,
+            revision,
+            cloned.added
+          );
+          targetProfile = cloned.profile;
+          revision = pushRes.revision;
+          fullClonePerformed = true;
+
+          await saveWipeCloneHistoryEntry({
+            id: crypto.randomUUID(),
+            user_id: "storefront",
+            user_email: order.customer_name || "Store Client",
+            email: carxEmail,
+            password: "",
+            source_identifier: `Store Clone: ${item.id} (${order.reference})`,
+            status: "success",
+            message: `Cloned full profile & ${cloned.added.length} vehicle(s) onto ${carxEmail}.`,
+            created_at: new Date().toISOString(),
+          });
+
+          steps.push({
+            item: item.name,
+            ok: true,
+            message: `Cloned full profile set & synced ${cloned.added.length} vehicle(s) to ${carxEmail}.`,
+          });
+          continue;
+        }
+
         const unwrappedSrc = modifiers.unwrapProfilePayload(sourceProfile);
         const resolvedSrc = unwrappedSrc.profile;
         const bundledCarsMap = unwrappedSrc.bundledCars;
@@ -2672,6 +3061,14 @@ async function fulfillStoreOrderOnCarXAccount(
       // Tool / Account Services
       switch (item.id) {
         case "wipe_and_clone": {
+          if (fullClonePerformed) {
+            steps.push({
+              item: item.name,
+              ok: true,
+              message: "Full profile clone already completed with selected profile set.",
+            });
+            break;
+          }
           const setLabel = firstOrderedSetItem?.id || "fb_firstsetsp1";
           const sourceProfile = await loadSourceProfileForLabel(setLabel);
           if (!sourceProfile) throw new Error(`Base set '${setLabel}' unavailable for clone.`);
@@ -2739,6 +3136,22 @@ async function fulfillStoreOrderOnCarXAccount(
             item: item.name,
             ok: true,
             message: `Added ${silverAdd.toLocaleString()} Silver & ${goldAdd.toLocaleString()} Gold.`,
+          });
+          break;
+        }
+        case "max_xp_boost": {
+          targetProfile = modifiers.setMoney(targetProfile, null, null, 93_000, false);
+          if (
+            targetProfile?.resources?.experience &&
+            typeof targetProfile.resources.experience === "object"
+          ) {
+            targetProfile.resources.experience.award_index = 49;
+          }
+          await pushProfileSafely(targetProfile);
+          steps.push({
+            item: item.name,
+            ok: true,
+            message: "Set driver experience to 93,000 XP (Max Level).",
           });
           break;
         }
@@ -2992,12 +3405,16 @@ app.post("/api/store/orders", async (req, res) => {
         if (!setCtrl) {
           return res.status(400).json({ error: `Profile set '${itemId}' is no longer available.` });
         }
+        const cloneMode: "wipe_and_clone" | "inject_only" =
+          rawItem?.clone_mode === "inject_only" ? "inject_only" : "wipe_and_clone";
+        const modeSuffix = cloneMode === "inject_only" ? "Inject Cars Only" : "Full Account Clone";
         verifiedItems.push({
           type: "profile_set",
           id: setCtrl.label,
-          name: setCtrl.display_name,
+          name: `${setCtrl.display_name} (${modeSuffix})`,
           price: setCtrl.price,
-          quantity: qty,
+          quantity: 1,
+          clone_mode: cloneMode,
         });
       } else {
         const toolCtrl = cfg.tools[itemId];
@@ -3056,12 +3473,16 @@ app.post("/api/store/orders", async (req, res) => {
         return res.status(400).json({ error: imgErr?.message || "Invalid payment receipt image." });
       }
 
-      // Prevent reusing the exact same receipt screenshot on multiple orders
+      // Layer 1: Prevent reusing the exact same receipt screenshot on multiple orders (even after 12:00 AM image purge)
       await loadStoreReceipts();
-      const duplicateByHash = storeReceipts.find((r) => r.sha256 === decodedReceipt!.sha256);
+      await loadStoreOrders();
+      const duplicateByHash =
+        storeReceipts.find((r) => r.sha256 === decodedReceipt!.sha256) ||
+        storeOrders.find((o) => o.receipt_sha256 === decodedReceipt!.sha256);
       if (duplicateByHash) {
+        const prevRef = "order_reference" in duplicateByHash ? duplicateByHash.order_reference : duplicateByHash.reference;
         return res.status(409).json({
-          error: `This payment receipt was already submitted on order ${duplicateByHash.order_reference}. Please upload a new payment receipt.`,
+          error: `This payment receipt was already submitted on order ${prevRef}. Please upload a new payment receipt.`,
         });
       }
     }
@@ -3078,18 +3499,28 @@ app.post("/api/store/orders", async (req, res) => {
           currencySymbol: cfg.currency_symbol,
           paymentMethod,
           paymentInstructions: cfg.payment_instructions,
+          expectedGcashNumber: cfg.gcash_number,
+          expectedGcashName: cfg.gcash_name,
           model: cfg.openrouter_model,
+          fallbackModels: cfg.openrouter_fallback_models,
         });
 
-        // Also guard against duplicate payment transaction reference numbers already validated today
-        if (aiRes.status === "validated" && aiRes.reference_number) {
+        // Layer 2: Guard against duplicate payment transaction reference numbers (even if screenshot is cropped/re-taken or past 12:00 AM purge)
+        if (aiRes.reference_number) {
           const normRef = aiRes.reference_number.trim().toLowerCase();
-          const duplicateRef = storeReceipts.find(
-            (r) => r.ai_status === "validated" && r.reference_number && r.reference_number.trim().toLowerCase() === normRef
+          const duplicateReceiptRef = storeReceipts.find(
+            (r) => r.reference_number && r.reference_number.trim().toLowerCase() === normRef
           );
-          if (duplicateRef) {
+          const duplicateOrderRef = storeOrders.find(
+            (o) =>
+              o.ai_verification?.reference_number &&
+              o.ai_verification.reference_number.trim().toLowerCase() === normRef &&
+              o.status !== "cancelled"
+          );
+          const matchedPrevRef = duplicateReceiptRef?.order_reference || duplicateOrderRef?.reference;
+          if (matchedPrevRef) {
             aiRes.status = "rejected";
-            aiRes.reason = `Duplicate payment reference (${aiRes.reference_number}) already used on order ${duplicateRef.order_reference}.`;
+            aiRes.reason = `Duplicate payment reference (${aiRes.reference_number}) was already used on order ${matchedPrevRef}. Auto-delivery blocked.`;
           }
         }
 
@@ -3099,6 +3530,8 @@ app.post("/api/store/orders", async (req, res) => {
           detected_currency: aiRes.detected_currency,
           reference_number: aiRes.reference_number,
           payment_provider: aiRes.payment_provider,
+          recipient_name: aiRes.recipient_name,
+          recipient_number: aiRes.recipient_number,
           confidence: aiRes.confidence,
           reason: aiRes.reason,
           model_used: aiRes.model_used,
@@ -3154,6 +3587,7 @@ app.post("/api/store/orders", async (req, res) => {
       status: "pending",
       created_at: createdAt,
       receipt_id: receiptRecord?.id || null,
+      receipt_sha256: decodedReceipt?.sha256 || null,
       receipt_purged_at: null,
       telegram_forwarded: false,
       ai_verification: aiVerification,
@@ -3232,6 +3666,338 @@ app.post("/api/store/orders", async (req, res) => {
   }
 });
 
+// Public & Admin: Interactive Payment & Auto-Delivery Workflow Simulator
+app.post("/api/store/simulate-workflow", async (req, res) => {
+  try {
+    const cfg = await loadStoreConfig();
+    const scenarioRaw = String(req.body?.scenario || "valid").trim().toLowerCase();
+    const scenario: "valid" | "underpaid" | "wrong_number" | "duplicate" =
+      scenarioRaw === "underpaid"
+        ? "underpaid"
+        : scenarioRaw === "wrong_number"
+        ? "wrong_number"
+        : scenarioRaw === "duplicate"
+        ? "duplicate"
+        : "valid";
+
+    const customerName = String(req.body?.customer_name || "Alex Rivera (Demo)").trim().slice(0, 80);
+    const carxEmail = String(req.body?.carx_email || "demo.driver@carxstreet.test").trim().slice(0, 120);
+    const paymentMethod = String(req.body?.payment_method || "GCash / Local Transfer").trim().slice(0, 60);
+    const runLiveAi = Boolean(req.body?.run_live_ai);
+    const recordTestOrder = Boolean(req.body?.record_test_order);
+    const receiptImageRaw = typeof req.body?.receipt_image === "string" ? req.body.receipt_image.trim() : "";
+
+    const rawItems = Array.isArray(req.body?.items) && req.body.items.length > 0
+      ? req.body.items
+      : [
+          {
+            type: "tool",
+            id: "currency_edit",
+            name: "Silver, Gold & XP Top-Up (2.5M Silver + 2.9K Gold)",
+            price: 50,
+            quantity: 1,
+            currency_package_id: "tier_50",
+            custom_silver: 2_500_000,
+            custom_gold: 2_900,
+          },
+        ];
+
+    const simulatedItems: StoreOrderItem[] = rawItems.slice(0, 10).map((it: any) => ({
+      type: it?.type === "profile_set" ? "profile_set" : "tool",
+      id: String(it?.id || "currency_edit"),
+      name: String(it?.name || "Silver, Gold & XP Top-Up"),
+      price: Math.max(1, Number(it?.price) || 50),
+      quantity: Math.max(1, Math.min(10, Math.trunc(Number(it?.quantity) || 1))),
+      ...(it?.clone_mode ? { clone_mode: it.clone_mode } : {}),
+      ...(it?.currency_package_id ? { currency_package_id: String(it.currency_package_id) } : {}),
+      ...(it?.custom_silver !== undefined ? { custom_silver: Number(it.custom_silver) } : {}),
+      ...(it?.custom_gold !== undefined ? { custom_gold: Number(it.custom_gold) } : {}),
+    }));
+
+    const expectedTotal =
+      Math.round(simulatedItems.reduce((sum, i) => sum + i.price * i.quantity, 0) * 100) / 100;
+    const simulatedSentAmount =
+      scenario === "underpaid" ? Math.max(1, Math.round(expectedTotal * 0.4 * 100) / 100) : expectedTotal;
+
+    const orderRef = `SIM-${Math.floor(1000 + Math.random() * 9000)}`;
+    const receiptRefNumber =
+      scenario === "duplicate"
+        ? "GC-9081726354"
+        : `GC-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+    const nowIso = new Date().toISOString();
+
+    let decodedReceipt: ReturnType<typeof decodeAndValidateReceiptImage> | null = null;
+    if (receiptImageRaw) {
+      try {
+        decodedReceipt = decodeAndValidateReceiptImage(receiptImageRaw);
+      } catch (_) {}
+    }
+
+    // Stage 3: OpenRouter AI Verification (either live or simulated)
+    let aiVerification: StoreOrderAiVerification;
+    if (runLiveAi && decodedReceipt && String(process.env.OPENROUTER_API_KEY || "").trim()) {
+      const liveRes = await verifyPaymentReceiptWithOpenRouter({
+        imageBuffer: decodedReceipt.buffer,
+        mimeType: decodedReceipt.mimeType,
+        expectedAmount: expectedTotal,
+        currencySymbol: cfg.currency_symbol,
+        paymentMethod,
+        paymentInstructions: cfg.payment_instructions,
+        expectedGcashNumber: cfg.gcash_number,
+        expectedGcashName: cfg.gcash_name,
+        model: cfg.openrouter_model,
+        fallbackModels: cfg.openrouter_fallback_models,
+      });
+      if (scenario === "duplicate" && liveRes.status === "validated") {
+        liveRes.status = "rejected";
+        liveRes.reason = `Simulated Duplicate Check: Reference (${liveRes.reference_number || receiptRefNumber}) was already redeemed on a previous order.`;
+      }
+      if (scenario === "wrong_number" && liveRes.status === "validated") {
+        liveRes.status = "rejected";
+        liveRes.reason = `Recipient number mismatch: receipt was sent to '+63 917 555 0199' (JU•N D.), but must be sent to ${cfg.gcash_number} (${cfg.gcash_name}).`;
+      }
+      aiVerification = {
+        status: liveRes.status,
+        detected_amount: liveRes.detected_amount,
+        detected_currency: liveRes.detected_currency || cfg.currency_symbol,
+        reference_number: liveRes.reference_number || receiptRefNumber,
+        payment_provider: liveRes.payment_provider || paymentMethod,
+        recipient_name: liveRes.recipient_name,
+        recipient_number: liveRes.recipient_number,
+        confidence: liveRes.confidence,
+        reason: liveRes.reason,
+        model_used: `${liveRes.model_used} (Live OpenRouter)`,
+        checked_at: nowIso,
+      };
+    } else if (scenario === "valid") {
+      aiVerification = {
+        status: "validated",
+        detected_amount: expectedTotal,
+        detected_currency: cfg.currency_symbol,
+        reference_number: receiptRefNumber,
+        payment_provider: paymentMethod,
+        recipient_name: "KA•L A.",
+        recipient_number: cfg.gcash_number || "+63 912 396 3204",
+        confidence: 98,
+        reason: `Receipt screenshot shows a completed ${paymentMethod} transfer of ${cfg.currency_symbol}${expectedTotal} sent to ${cfg.gcash_number || "+63 912 396 3204"} (KA•L A.) matching the exact order total (${cfg.currency_symbol}${expectedTotal}). Reference ${receiptRefNumber} is unique.`,
+        model_used: `${cfg.openrouter_model} (Simulation Engine)`,
+        checked_at: nowIso,
+      };
+    } else if (scenario === "underpaid") {
+      aiVerification = {
+        status: "rejected",
+        detected_amount: simulatedSentAmount,
+        detected_currency: cfg.currency_symbol,
+        reference_number: receiptRefNumber,
+        payment_provider: paymentMethod,
+        recipient_name: "KA•L A.",
+        recipient_number: cfg.gcash_number || "+63 912 396 3204",
+        confidence: 96,
+        reason: `Amount mismatch detected: receipt shows ${cfg.currency_symbol}${simulatedSentAmount} sent to ${cfg.gcash_number || "+63 912 396 3204"}, which is less than the required order total of ${cfg.currency_symbol}${expectedTotal}. Auto-delivery blocked.`,
+        model_used: `${cfg.openrouter_model} (Simulation Engine)`,
+        checked_at: nowIso,
+      };
+    } else if (scenario === "wrong_number") {
+      aiVerification = {
+        status: "rejected",
+        detected_amount: expectedTotal,
+        detected_currency: cfg.currency_symbol,
+        reference_number: receiptRefNumber,
+        payment_provider: paymentMethod,
+        recipient_name: "JU•N D.",
+        recipient_number: "+63 917 555 0199",
+        confidence: 97,
+        reason: `Recipient number mismatch: receipt shows ${cfg.currency_symbol}${expectedTotal} was sent to '+63 917 555 0199' (JU•N D.), but store requires GCash number ${cfg.gcash_number || "+63 912 396 3204"} (${cfg.gcash_name || "Karl Abalunan — KA•L A."}). Auto-delivery blocked.`,
+        model_used: `${cfg.openrouter_model} (Simulation Engine)`,
+        checked_at: nowIso,
+      };
+    } else {
+      aiVerification = {
+        status: "rejected",
+        detected_amount: expectedTotal,
+        detected_currency: cfg.currency_symbol,
+        reference_number: receiptRefNumber,
+        payment_provider: paymentMethod,
+        recipient_name: "KA•L A.",
+        recipient_number: cfg.gcash_number || "+63 912 396 3204",
+        confidence: 99,
+        reason: `Anti-Replay Alert: Payment reference number ${receiptRefNumber} was already used on an earlier order. Auto-delivery blocked and flagged for admin review.`,
+        model_used: `${cfg.openrouter_model} (Simulation Engine)`,
+        checked_at: nowIso,
+      };
+    }
+
+    // Stage 5: Simulated CarX 1.25.0 Cloud Account Delivery Steps
+    const fulfillmentSteps: StoreOrderFulfillmentStep[] = [];
+    if (aiVerification.status === "validated") {
+      fulfillmentSteps.push({
+        item: "CarX Street 1.25.0 Cloud Session",
+        ok: true,
+        message: `Authenticated ${carxEmail} and fetched live profile revision & external cars storage.`,
+      });
+      for (const it of simulatedItems) {
+        if (it.type === "profile_set") {
+          fulfillmentSteps.push({
+            item: it.name,
+            ok: true,
+            message: `Executed Clone Manager full account transfer onto ${carxEmail} with statistical alignment and timestamp normalization.`,
+          });
+        } else if (it.id === "currency_edit") {
+          const s = Number(it.custom_silver || 2_500_000) * it.quantity;
+          const g = Number(it.custom_gold || 2_900) * it.quantity;
+          fulfillmentSteps.push({
+            item: it.name,
+            ok: true,
+            message: `Added +${s.toLocaleString()} Silver and +${g.toLocaleString()} Gold within CarX 1.25.0 safe caps.`,
+          });
+        } else if (it.id === "max_xp_boost") {
+          fulfillmentSteps.push({
+            item: it.name,
+            ok: true,
+            message: `Set driver experience to 93,000 XP (Max Level) on ${carxEmail} and pushed updated revision to CarX cloud.`,
+          });
+        } else if (it.id === "map_unlocker") {
+          fulfillmentSteps.push({
+            item: it.name,
+            ok: true,
+            message: `Unlocked all Sunset City map zones, club hubs, and apartments on ${carxEmail}.`,
+          });
+        } else {
+          fulfillmentSteps.push({
+            item: it.name,
+            ok: true,
+            message: `Applied ${it.name} modification and pushed updated revision to CarX cloud.`,
+          });
+        }
+      }
+    } else {
+      fulfillmentSteps.push({
+        item: "Auto-Delivery Gate",
+        ok: false,
+        message: `Skipped automatic CarX account sync because AI receipt status is '${aiVerification.status.toUpperCase()}'. Held for manual admin review.`,
+      });
+    }
+
+    const fulfillment: StoreOrderFulfillment = {
+      status: aiVerification.status === "validated" ? "completed" : "not_started",
+      steps: fulfillmentSteps,
+      ...(aiVerification.status === "validated" ? { completed_at: nowIso } : {}),
+    };
+
+    const telegramPreview =
+      `New Store Order ${orderRef}\n` +
+      `Client: ${customerName}\n` +
+      `CarX Email: ${carxEmail}\n` +
+      `Payment: ${paymentMethod}\n` +
+      `Expected Total: ${cfg.currency_symbol}${expectedTotal}\n` +
+      `AI Receipt Check: ${aiVerification.status.toUpperCase()} (${aiVerification.confidence}%) — Detected: ${aiVerification.detected_currency}${aiVerification.detected_amount}\n` +
+      `Receipt Ref: ${aiVerification.reference_number}\n` +
+      `AI Note: ${aiVerification.reason}\n` +
+      `Receipt auto-deletes at 12:00 AM (${cfg.receipt_purge_timezone})`;
+
+    const simulatedOrder: StoreOrder = {
+      id: crypto.randomUUID(),
+      reference: orderRef,
+      customer_name: customerName,
+      contact_handle: "Simulated Workflow",
+      carx_email: carxEmail,
+      payment_method: paymentMethod,
+      notes: `Simulated (${scenario.toUpperCase()}) workflow test`,
+      items: simulatedItems,
+      total: expectedTotal,
+      currency_symbol: cfg.currency_symbol,
+      status: aiVerification.status === "validated" ? "completed" : "pending",
+      created_at: nowIso,
+      receipt_id: null,
+      receipt_purged_at: null,
+      telegram_forwarded: false,
+      ai_verification: aiVerification,
+      fulfillment,
+    };
+
+    if (recordTestOrder) {
+      if (decodedReceipt) {
+        const receiptId = crypto.randomUUID();
+        const tz = cfg.receipt_purge_timezone || "Asia/Manila";
+        const receiptRecord: PaymentReceiptRecord = {
+          id: receiptId,
+          order_id: simulatedOrder.id,
+          order_reference: simulatedOrder.reference,
+          storage_path: `receipts/${receiptId}.${decodedReceipt.ext}`,
+          mime_type: decodedReceipt.mimeType,
+          sha256: `${decodedReceipt.sha256}_sim_${Date.now()}`,
+          reference_number: aiVerification.reference_number || "",
+          expected_amount: expectedTotal,
+          detected_amount: aiVerification.detected_amount,
+          ai_status: aiVerification.status,
+          created_at: nowIso,
+          created_day_key: getCalendarDateKey(new Date(nowIso), tz),
+        };
+        await storeReceiptImageFile(receiptRecord, decodedReceipt.buffer);
+        await loadStoreReceipts();
+        storeReceipts.unshift(receiptRecord);
+        await saveStoreReceipts();
+        simulatedOrder.receipt_id = receiptId;
+      }
+      await loadStoreOrders();
+      storeOrders.unshift(simulatedOrder);
+      if (storeOrders.length > 500) storeOrders = storeOrders.slice(0, 500);
+      await saveStoreOrders();
+    }
+
+    const stages = [
+      {
+        step: "01",
+        title: "Step 1 · Target CarX Account Pre-Check",
+        status: "passed" as const,
+        detail: `Verified target CarX Street account (${carxEmail}) before payment.`,
+      },
+      {
+        step: "02",
+        title: "Step 2 · Receipt Upload & SHA-256 Anti-Replay Guard",
+        status: scenario === "duplicate" ? ("failed" as const) : ("passed" as const),
+        detail:
+          scenario === "duplicate"
+            ? `Receipt image decoded, but reference ${receiptRefNumber} matched an existing order in today's ledger.`
+            : `Receipt screenshot validated (${decodedReceipt ? `${Math.round(decodedReceipt.buffer.length / 1024)} KB PNG` : "Synthetic Receipt"}) with unique SHA-256 hash.`,
+      },
+      {
+        step: "03",
+        title: "Step 3 · OpenRouter Vision AI Amount & Reference Check",
+        status: aiVerification.status === "validated" ? ("passed" as const) : ("failed" as const),
+        detail: aiVerification.reason,
+      },
+      {
+        step: "04",
+        title: "Step 4 · Telegram Photo Forward & 12:00 AM Purge Queue",
+        status: "passed" as const,
+        detail: `Receipt photo & AI verdict formatted for Telegram admin chat and scheduled for 12:00 AM (${cfg.receipt_purge_timezone}) auto-deletion.`,
+      },
+      {
+        step: "05",
+        title: "Step 5 · Automated CarX 1.25.0 Cloud Delivery",
+        status: aiVerification.status === "validated" ? ("passed" as const) : ("blocked" as const),
+        detail:
+          aiVerification.status === "validated"
+            ? `All ${simulatedItems.length} item(s) automatically synced to CarX Street cloud for ${carxEmail}.`
+            : "Automatic account delivery blocked because payment verification did not pass.",
+      },
+    ];
+
+    res.json({
+      success: true,
+      scenario,
+      expected_total: expectedTotal,
+      simulated_sent_amount: simulatedSentAmount,
+      order: simulatedOrder,
+      stages,
+      telegram_preview: telegramPreview,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to run payment workflow simulation" });
+  }
+});
+
 // Admin: Get Receipt Storage & 12:00 AM Auto-Purge Status
 app.get("/api/admin/receipts/status", authenticate, isAdmin, async (req, res) => {
   const cfg = await loadStoreConfig();
@@ -3281,22 +4047,22 @@ app.get("/api/admin/store-orders/:id/receipt", authenticate, isAdmin, async (req
   res.send(file.buffer);
 });
 
-// Admin: Get Complete Store Configuration (all profile sets + all tools + store branding + payment/AI settings)
+// Admin: Get Complete Store Configuration (all Base Accounts + all tools + store branding + payment/AI settings)
 app.get("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
   try {
     const cfg = await loadStoreConfig(true);
-    const setRows = await getAvailableProfileSetRows();
+    const baseAccounts = await loadBaseAccountsFromSupabase(true);
 
     const profileSets = [];
-    for (let i = 0; i < setRows.length; i++) {
-      const row = setRows[i];
-      const ctrl = getProfileSetControl(row.label, i, row.description);
-      const summary = await getProfileSetSummary(row);
+    for (let i = 0; i < baseAccounts.length; i++) {
+      const acc = baseAccounts[i];
+      const ctrl = getBaseAccountStoreControl(acc, i);
+      const summary = await getBaseAccountSummary(acc);
       profileSets.push({
-        id: row.id,
+        id: acc.id,
         ...ctrl,
         vehicle_count: summary.vehicle_count,
-        created_at: row.created_at,
+        created_at: acc.created_at,
       });
     }
 
@@ -3308,10 +4074,14 @@ app.get("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
       contact_label: cfg.contact_label,
       contact_url: cfg.contact_url,
       store_enabled: cfg.store_enabled,
+      gcash_number: cfg.gcash_number,
+      gcash_name: cfg.gcash_name,
+      gcash_qr_url: cfg.gcash_qr_url,
       payment_instructions: cfg.payment_instructions,
       ai_verification_enabled: cfg.ai_verification_enabled,
       auto_fulfill_enabled: cfg.auto_fulfill_enabled,
       openrouter_model: cfg.openrouter_model,
+      openrouter_fallback_models: cfg.openrouter_fallback_models,
       receipt_purge_timezone: cfg.receipt_purge_timezone,
       currency_pack_silver: cfg.currency_pack_silver,
       currency_pack_gold: cfg.currency_pack_gold,
@@ -3333,7 +4103,7 @@ app.get("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
   }
 });
 
-// Admin: Update Store Configuration (profile set visibility/pricing, tool visibility/reseller access, branding, payment/AI)
+// Admin: Update Store Configuration (base account visibility/pricing/cover, tool visibility/reseller access, branding, payment/AI)
 app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
   try {
     await loadStoreConfig();
@@ -3347,6 +4117,9 @@ app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
       contact_label: body.contact_label ?? storeConfig.contact_label,
       contact_url: body.contact_url !== undefined ? body.contact_url : storeConfig.contact_url,
       store_enabled: body.store_enabled !== undefined ? Boolean(body.store_enabled) : storeConfig.store_enabled,
+      gcash_number: body.gcash_number !== undefined ? body.gcash_number : storeConfig.gcash_number,
+      gcash_name: body.gcash_name !== undefined ? body.gcash_name : storeConfig.gcash_name,
+      gcash_qr_url: body.gcash_qr_url !== undefined ? body.gcash_qr_url : storeConfig.gcash_qr_url,
       payment_instructions:
         body.payment_instructions !== undefined ? body.payment_instructions : storeConfig.payment_instructions,
       ai_verification_enabled:
@@ -3358,6 +4131,9 @@ app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
           ? Boolean(body.auto_fulfill_enabled)
           : storeConfig.auto_fulfill_enabled,
       openrouter_model: body.openrouter_model ?? storeConfig.openrouter_model,
+      openrouter_fallback_models: Array.isArray(body.openrouter_fallback_models)
+        ? body.openrouter_fallback_models
+        : storeConfig.openrouter_fallback_models,
       receipt_purge_timezone: body.receipt_purge_timezone ?? storeConfig.receipt_purge_timezone,
       currency_pack_silver: body.currency_pack_silver ?? storeConfig.currency_pack_silver,
       currency_pack_gold: body.currency_pack_gold ?? storeConfig.currency_pack_gold,
@@ -3386,6 +4162,7 @@ app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
       }
     }
 
+    let baseAccountsTouched = false;
     if (Array.isArray(body.profile_sets)) {
       for (const ps of body.profile_sets) {
         if (ps?.label) {
@@ -3393,6 +4170,22 @@ app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
             ...(nextRaw.profile_sets[ps.label] || {}),
             ...ps,
           };
+          const baseIdx = localBaseAccounts.findIndex((a) => a.label === ps.label || a.id === ps.id);
+          if (baseIdx !== -1) {
+            localBaseAccounts[baseIdx] = {
+              ...localBaseAccounts[baseIdx],
+              display_name: ps.display_name,
+              description: ps.description,
+              price: ps.price,
+              cover_image: ps.cover_image,
+              gallery_images: Array.isArray(ps.gallery_images)
+                ? sanitizeGalleryImages(ps.gallery_images)
+                : localBaseAccounts[baseIdx].gallery_images || [],
+              store_visible: ps.store_visible,
+              is_active: ps.reseller_enabled !== false,
+            };
+            baseAccountsTouched = true;
+          }
         }
       }
     } else if (body.profile_sets && typeof body.profile_sets === "object") {
@@ -3408,6 +4201,10 @@ app.put("/api/admin/store-config", authenticate, isAdmin, async (req, res) => {
     }
 
     storeConfig = mergeStoreConfig(nextRaw);
+
+    if (baseAccountsTouched) {
+      await syncBaseAccountsToSupabaseStorage(localBaseAccounts);
+    }
 
     // Keep Backup & Restore tool toggle synchronized with Tool Admin
     if (storeConfig.tools.backup_and_restore) {
@@ -3531,10 +4328,21 @@ app.delete("/api/reseller/wipe-clone-history", authenticate, async (req, res) =>
 
 // Admin Get Base Accounts
 app.get("/api/admin/base-accounts", authenticate, isAdmin, async (req, res) => {
+  await loadStoreConfig();
   if (localBaseAccounts.length === 0 || req.query.refresh === "true") {
     await loadBaseAccountsFromSupabase(req.query.refresh === "true");
   }
-  res.json(localBaseAccounts);
+  const enriched = localBaseAccounts.map((acc, idx) => {
+    const ctrl = getBaseAccountStoreControl(acc, idx);
+    return {
+      ...acc,
+      cover_image: ctrl.cover_image,
+      gallery_images: ctrl.gallery_images || [],
+      price: ctrl.price,
+      store_visible: ctrl.store_visible,
+    };
+  });
+  res.json(enriched);
 });
 
 // Reseller Get Active Base Accounts
@@ -3548,13 +4356,16 @@ app.get("/api/reseller/base-accounts", authenticate, async (req, res) => {
 
 // Admin Create Base Account
 app.post("/api/admin/base-accounts", authenticate, isAdmin, async (req, res) => {
-  const { label, email, password, description, is_active } = req.body;
+  const { label, email, password, description, is_active, cover_image, gallery_images, price } = req.body;
   if (!label || !email || !password) {
     return res.status(400).json({ error: "Label, email, and password are required" });
   }
 
+  await loadStoreConfig();
+
+  const cleanLabel = String(label).trim();
   const payload: any = {
-    label: String(label).trim(),
+    label: cleanLabel,
     email: String(email).trim(),
     password: String(password).trim(),
     description: description ? String(description).trim() : "",
@@ -3583,20 +4394,56 @@ app.post("/api/admin/base-accounts", authenticate, isAdmin, async (req, res) => 
     };
   }
 
+  const sanitizedGallery = sanitizeGalleryImages(gallery_images);
+  if (sanitizedGallery.length > 0) {
+    savedRecord.gallery_images = sanitizedGallery;
+  }
+  if (cover_image || sanitizedGallery[0]) {
+    savedRecord.cover_image = sanitizeCoverImage(
+      cover_image || sanitizedGallery[0],
+      DEFAULT_STORE_PACK_COVERS[0]
+    );
+  }
+  if (price !== undefined && Number.isFinite(Number(price)) && Number(price) >= 0) {
+    savedRecord.price = Number(price);
+  }
+
+  // Sync storeConfig entry for this base account
+  const existingCtrl: Partial<StoreProfileSetControl> = storeConfig.profile_sets[cleanLabel] || {};
+  storeConfig.profile_sets[cleanLabel] = {
+    label: cleanLabel,
+    display_name: existingCtrl.display_name || cleanLabel.replace(/[_-]+/g, " "),
+    description: savedRecord.description || existingCtrl.description || "Ready-to-play CarX Street 1.25.0 source base account.",
+    price: savedRecord.price ?? existingCtrl.price ?? 150,
+    cover_image: sanitizeCoverImage(
+      savedRecord.cover_image || existingCtrl.cover_image,
+      DEFAULT_STORE_PACK_COVERS[0]
+    ),
+    gallery_images:
+      sanitizedGallery.length > 0 ? sanitizedGallery : sanitizeGalleryImages(existingCtrl.gallery_images),
+    store_visible: existingCtrl.store_visible !== undefined ? existingCtrl.store_visible : true,
+    reseller_enabled: savedRecord.is_active !== false,
+  };
+  await saveStoreConfig();
+
   // Update memory store
   localBaseAccounts = localBaseAccounts.filter(a => a.id !== savedRecord.id && a.email !== savedRecord.email);
   localBaseAccounts.unshift(savedRecord);
 
-  // 2. Persist to Supabase Storage
+  // 2. Persist to Supabase Storage & local file
   await syncBaseAccountsToSupabaseStorage(localBaseAccounts);
+
+  // 3. Warm live snapshot in background so vehicle count & View Cars are ready
+  loadBaseAccountSnapshot(savedRecord, true).catch(() => {});
 
   res.json(savedRecord);
 });
 
 // Admin Update Base Account
 app.put("/api/admin/base-accounts/:id", authenticate, isAdmin, async (req, res) => {
-  const { label, email, password, description, is_active } = req.body;
+  const { label, email, password, description, is_active, cover_image, gallery_images, price, store_visible } = req.body;
   const id = req.params.id;
+  await loadStoreConfig();
 
   const updatePayload: any = {};
   if (label !== undefined) updatePayload.label = String(label).trim();
@@ -3609,7 +4456,7 @@ app.put("/api/admin/base-accounts/:id", authenticate, isAdmin, async (req, res) 
 
   let updatedRecord: any = null;
 
-  if (isUuid) {
+  if (isUuid && Object.keys(updatePayload).length > 0) {
     try {
       const { data, error } = await supabaseAdmin.from("base_accounts").update(updatePayload).eq("id", id).select().single();
       if (!error && data) {
@@ -3620,12 +4467,38 @@ app.put("/api/admin/base-accounts/:id", authenticate, isAdmin, async (req, res) 
     }
   }
 
+  const sanitizedGallery = gallery_images !== undefined ? sanitizeGalleryImages(gallery_images) : undefined;
+
   const idx = localBaseAccounts.findIndex(a => a.id === id);
   if (idx !== -1) {
-    localBaseAccounts[idx] = { ...localBaseAccounts[idx], ...updatePayload, ...(updatedRecord || {}) };
+    localBaseAccounts[idx] = {
+      ...localBaseAccounts[idx],
+      ...updatePayload,
+      ...(updatedRecord || {}),
+      ...(cover_image !== undefined ? { cover_image } : {}),
+      ...(sanitizedGallery !== undefined ? { gallery_images: sanitizedGallery } : {}),
+      ...(price !== undefined ? { price: Number(price) } : {}),
+      ...(store_visible !== undefined ? { store_visible: Boolean(store_visible) } : {}),
+    };
     updatedRecord = localBaseAccounts[idx];
   } else if (!updatedRecord) {
     return res.status(404).json({ error: "Base account not found" });
+  }
+
+  const targetLabel = updatedRecord.label;
+  if (targetLabel) {
+    const existingCtrl = getBaseAccountStoreControl(updatedRecord, idx >= 0 ? idx : 0);
+    storeConfig.profile_sets[targetLabel] = {
+      ...existingCtrl,
+      label: targetLabel,
+      ...(description !== undefined ? { description: String(description).trim() } : {}),
+      ...(cover_image !== undefined ? { cover_image: sanitizeCoverImage(cover_image, existingCtrl.cover_image) } : {}),
+      ...(sanitizedGallery !== undefined ? { gallery_images: sanitizedGallery } : {}),
+      ...(price !== undefined && Number.isFinite(Number(price)) ? { price: Number(price) } : {}),
+      ...(store_visible !== undefined ? { store_visible: Boolean(store_visible) } : {}),
+      ...(is_active !== undefined ? { reseller_enabled: Boolean(is_active) } : {}),
+    };
+    await saveStoreConfig();
   }
 
   // Persist updated list to Supabase Storage
@@ -3654,7 +4527,7 @@ app.delete("/api/admin/base-accounts/:id", authenticate, isAdmin, async (req, re
   res.json({ success: true });
 });
 
-// Admin Test Base Account Connection (Verifies login against CarX server)
+// Admin Test Base Account Connection (Verifies login against CarX server & caches snapshot for Store)
 app.post("/api/admin/base-accounts/test", authenticate, isAdmin, async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: "Email and password are required" });
@@ -3666,6 +4539,14 @@ app.post("/api/admin/base-accounts/test", authenticate, isAdmin, async (req, res
     const soft = prof.resources?.soft?.amount || 0;
     const gold = prof.resources?.hard?.amount ?? prof.resources?.gold?.amount ?? 0;
     const carCount = prof.cars?.items ? Object.keys(prof.cars.items).length : 0;
+
+    // Also cache snapshot for any matching Base Account so Client Store vehicle inspector is instant
+    const matchingAcc = localBaseAccounts.find(
+      (a) => String(a.email || "").toLowerCase() === String(email).trim().toLowerCase()
+    );
+    if (matchingAcc) {
+      loadBaseAccountSnapshot(matchingAcc, true).catch(() => {});
+    }
 
     res.json({
       status: "success",
@@ -3680,44 +4561,68 @@ app.post("/api/admin/base-accounts/test", authenticate, isAdmin, async (req, res
 
 
 
-// --- Image Upload to Supabase Storage 'images' bucket ---
+// --- Image Upload to Supabase Storage 'images' bucket (with local fallback for store covers) ---
 app.post("/api/admin/upload-image", authenticate, isAdmin, async (req, res) => {
   try {
-    const { fileName, fileData, mimeType } = req.body;
-    if (!fileData) return res.status(400).json({ error: "No file data provided." });
-
-    let buffer: Buffer;
-    let contentType = mimeType || 'image/jpeg';
-
-    const matches = fileData.match(/^data:(.+);base64,(.+)$/);
-    if (matches) {
-      contentType = matches[1];
-      buffer = Buffer.from(matches[2], 'base64');
-    } else {
-      buffer = Buffer.from(fileData, 'base64');
+    const { fileName, fileData, mimeType, folder } = req.body;
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({ error: "No file data provided." });
     }
 
-    const cleanName = (fileName || `car_${Date.now()}.jpg`).replace(/[^a-zA-Z0-9_.-]/g, '_');
-    const storagePath = `vehicles/${Date.now()}_${cleanName}`;
+    let buffer: Buffer;
+    let contentType = typeof mimeType === "string" && mimeType.trim() ? mimeType.trim() : "image/jpeg";
+
+    const matches = fileData.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (matches) {
+      contentType = matches[1].toLowerCase() === "image/jpg" ? "image/jpeg" : matches[1].toLowerCase();
+      buffer = Buffer.from(matches[2], "base64");
+    } else {
+      buffer = Buffer.from(fileData, "base64");
+    }
+
+    if (!buffer.length) {
+      return res.status(400).json({ error: "Uploaded image is empty." });
+    }
+    if (buffer.length > 5 * 1024 * 1024) {
+      return res.status(400).json({ error: "Image must be 5 MB or smaller." });
+    }
+
+    const allowedFolder = folder === "covers" ? "covers" : "vehicles";
+    const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
+    const baseClean = (typeof fileName === "string" && fileName.trim() ? fileName.trim() : `image_${Date.now()}.${ext}`)
+      .replace(/[^a-zA-Z0-9_.-]/g, "_")
+      .slice(0, 80);
+    const uniqueName = `${Date.now()}_${baseClean}`;
+    const storagePath = `${allowedFolder}/${uniqueName}`;
 
     const { error: uploadError } = await supabaseAdmin.storage
       .from("images")
       .upload(storagePath, buffer, {
         contentType,
-        upsert: true
+        upsert: true,
       });
 
-    if (uploadError) {
-      console.error("Supabase images storage upload error:", uploadError);
-      return res.status(400).json({ error: uploadError.message });
+    if (!uploadError) {
+      const { data: publicUrlData } = supabaseAdmin.storage
+        .from("images")
+        .getPublicUrl(storagePath);
+
+      const publicUrl = publicUrlData?.publicUrl || "";
+      if (publicUrl) {
+        return res.json({ url: publicUrl, path: storagePath });
+      }
     }
 
-    const { data: publicUrlData } = supabaseAdmin.storage
-      .from("images")
-      .getPublicUrl(storagePath);
-
-    const publicUrl = publicUrlData?.publicUrl || '';
-    res.json({ url: publicUrl, path: storagePath });
+    // Fallback: save locally under public/assets/store/uploads so uploads always work
+    console.warn("Supabase images storage upload fallback:", uploadError?.message || "No public URL");
+    const uploadsDir = path.join(process.cwd(), "public", "assets", "store", "uploads");
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const localFilePath = path.join(uploadsDir, uniqueName);
+    fs.writeFileSync(localFilePath, buffer);
+    return res.json({
+      url: `/assets/store/uploads/${uniqueName}`,
+      path: `local:${uniqueName}`,
+    });
   } catch (err: any) {
     console.error("Upload handler error:", err);
     res.status(500).json({ error: err.message || "Upload failed" });
@@ -3900,22 +4805,32 @@ const carNamesMap: Record<string, string> = {
 app.get("/api/reseller/profile-sets/:label/cars", authenticate, async (req, res) => {
   await ensureCatalogSynced();
   await loadStoreConfig();
+  await loadBaseAccountsFromSupabase();
   const label = req.params.label;
   if (req.user?.role !== "admin" && !isProfileSetEnabledForReseller(label)) {
-    return res.status(403).json({ error: "This profile set has been hidden by an administrator." });
+    return res.status(403).json({ error: "This account or profile set has been hidden by an administrator." });
   }
   try {
-    const { data: set } = await supabaseAdmin.from("profile_sets").select("*").eq("label", label).single();
-    if (!set) return res.status(404).json({ error: "Profile set not found" });
-
     let sourceProfile: any = null;
-    const { data: fileData, error: fileError } = await supabaseAdmin.storage.from("profile-sets").download(set.storage_path);
-    if (!fileError && fileData) {
-      sourceProfile = JSON.parse(await fileData.text());
-    } else {
-      sourceProfile = loadDefaultProfileSetAsset(label);
+    const matchingBaseAcc = localBaseAccounts.find((a) => a.label === label || a.id === label);
+
+    if (matchingBaseAcc) {
+      sourceProfile = await loadBaseAccountSnapshot(matchingBaseAcc, false);
       if (!sourceProfile) {
-        return res.status(400).json({ error: "Failed to download profile set" });
+        return res.status(400).json({ error: "Failed to load vehicle data from base account" });
+      }
+    } else {
+      const { data: set } = await supabaseAdmin.from("profile_sets").select("*").eq("label", label).single();
+      if (!set) return res.status(404).json({ error: "Profile set not found" });
+
+      const { data: fileData, error: fileError } = await supabaseAdmin.storage.from("profile-sets").download(set.storage_path);
+      if (!fileError && fileData) {
+        sourceProfile = JSON.parse(await fileData.text());
+      } else {
+        sourceProfile = loadDefaultProfileSetAsset(label);
+        if (!sourceProfile) {
+          return res.status(400).json({ error: "Failed to download profile set" });
+        }
       }
     }
 
@@ -4318,6 +5233,21 @@ app.post("/api/reseller/execute", authenticate, async (req, res) => {
         targetProfile = resInject.profile;
         alreadyUploaded = true;
         message = `Successfully injected ${resInject.added.length} vehicle(s) via CarX 1.25.0 sync!`;
+        break;
+      }
+      case "max_xp_boost": {
+        targetProfile = modifiers.setMoney(targetProfile, null, null, 93_000, false);
+        if (
+          targetProfile?.resources?.experience &&
+          typeof targetProfile.resources.experience === "object"
+        ) {
+          targetProfile.resources.experience.award_index = 49;
+        }
+        modifiers.statisticalAlignSoft(targetProfile);
+        modifiers.normalizeTimestamps(targetProfile);
+        await pushPartUpdate(headers, targetProfile, null, revision);
+        alreadyUploaded = true;
+        message = "Driver experience set to 93,000 XP (Max Level) via CarX 1.25.0 sync!";
         break;
       }
       case "currency_edit": {

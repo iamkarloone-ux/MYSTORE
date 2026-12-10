@@ -20,8 +20,11 @@ import {
   Clock,
   X,
   Plus,
+  Sparkles,
+  Upload,
 } from 'lucide-react';
 import { useNotification } from '../context/NotificationContext';
+import PaymentWorkflowSimulatorModal from './PaymentWorkflowSimulatorModal';
 
 interface AdminCurrencyPackage {
   id: string;
@@ -57,6 +60,7 @@ interface AdminProfileSetControl {
   description: string;
   price: number;
   cover_image: string;
+  gallery_images?: string[];
   store_visible: boolean;
   reseller_enabled: boolean;
   vehicle_count: number;
@@ -118,8 +122,18 @@ const TIMEZONE_OPTIONS = [
 const OPENROUTER_MODEL_PRESETS = [
   'google/gemini-2.5-flash',
   'openai/gpt-4o-mini',
-  'anthropic/claude-3.5-sonnet',
   'qwen/qwen2.5-vl-72b-instruct',
+  'meta-llama/llama-3.2-11b-vision-instruct:free',
+  'google/gemini-2.0-flash-001',
+  'anthropic/claude-3.5-sonnet',
+];
+
+const DEFAULT_FALLBACK_MODELS = [
+  'google/gemini-2.5-flash',
+  'openai/gpt-4o-mini',
+  'qwen/qwen2.5-vl-72b-instruct',
+  'meta-llama/llama-3.2-11b-vision-instruct:free',
+  'google/gemini-2.0-flash-001',
 ];
 
 export default function StoreControlManager() {
@@ -129,7 +143,7 @@ export default function StoreControlManager() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const [storeName, setStoreName] = useState('CarX Street Atelier');
+  const [storeName, setStoreName] = useState('CarX Street KarloWorks');
   const [heroHeadline, setHeroHeadline] = useState('');
   const [heroSubheadline, setHeroSubheadline] = useState('');
   const [currencySymbol, setCurrencySymbol] = useState('₱');
@@ -137,10 +151,17 @@ export default function StoreControlManager() {
   const [contactUrl, setContactUrl] = useState('');
   const [storeEnabled, setStoreEnabled] = useState(true);
 
+  const [gcashNumber, setGcashNumber] = useState('+63 912 396 3204');
+  const [gcashName, setGcashName] = useState('Karl Abalunan (KA•L A.)');
+  const [gcashQrUrl, setGcashQrUrl] = useState('');
   const [paymentInstructions, setPaymentInstructions] = useState('');
   const [aiVerificationEnabled, setAiVerificationEnabled] = useState(true);
   const [autoFulfillEnabled, setAutoFulfillEnabled] = useState(true);
   const [openrouterModel, setOpenrouterModel] = useState('google/gemini-2.5-flash');
+  const [openrouterFallbackModels, setOpenrouterFallbackModels] = useState<string[]>([
+    ...DEFAULT_FALLBACK_MODELS,
+  ]);
+  const [newFallbackModelInput, setNewFallbackModelInput] = useState('');
   const [receiptPurgeTimezone, setReceiptPurgeTimezone] = useState('Asia/Manila');
   const [currencyPackSilver, setCurrencyPackSilver] = useState(1_600_000);
   const [currencyPackGold, setCurrencyPackGold] = useState(1_750);
@@ -164,6 +185,8 @@ export default function StoreControlManager() {
   const [coverPresets, setCoverPresets] = useState<string[]>([]);
   const [orders, setOrders] = useState<AdminStoreOrder[]>([]);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [uploadingCoverLabel, setUploadingCoverLabel] = useState<string | null>(null);
+  const [simulatorOpen, setSimulatorOpen] = useState<boolean>(false);
 
   const loadAll = async (manual = false) => {
     setLoading(true);
@@ -174,17 +197,25 @@ export default function StoreControlManager() {
         axios.get('/api/admin/receipts/status'),
       ]);
       const cfg = cfgRes.data;
-      setStoreName(cfg.store_name || 'CarX Street Atelier');
+      setStoreName(cfg.store_name || 'CarX Street KarloWorks');
       setHeroHeadline(cfg.hero_headline || '');
       setHeroSubheadline(cfg.hero_subheadline || '');
       setCurrencySymbol(cfg.currency_symbol || '₱');
       setContactLabel(cfg.contact_label || 'Message Support');
       setContactUrl(cfg.contact_url || '');
       setStoreEnabled(cfg.store_enabled !== false);
+      setGcashNumber(cfg.gcash_number || '+63 912 396 3204');
+      setGcashName(cfg.gcash_name || 'Karl Abalunan (KA•L A.)');
+      setGcashQrUrl(cfg.gcash_qr_url || '');
       setPaymentInstructions(cfg.payment_instructions || '');
       setAiVerificationEnabled(cfg.ai_verification_enabled !== false);
       setAutoFulfillEnabled(cfg.auto_fulfill_enabled !== false);
       setOpenrouterModel(cfg.openrouter_model || 'google/gemini-2.5-flash');
+      setOpenrouterFallbackModels(
+        Array.isArray(cfg.openrouter_fallback_models) && cfg.openrouter_fallback_models.length > 0
+          ? cfg.openrouter_fallback_models
+          : [...DEFAULT_FALLBACK_MODELS]
+      );
       setReceiptPurgeTimezone(cfg.receipt_purge_timezone || 'Asia/Manila');
       setCurrencyPackSilver(Number(cfg.currency_pack_silver ?? 1_600_000));
       setCurrencyPackGold(Number(cfg.currency_pack_gold ?? 1_750));
@@ -230,10 +261,14 @@ export default function StoreControlManager() {
       contact_label: string;
       contact_url: string;
       store_enabled: boolean;
+      gcash_number: string;
+      gcash_name: string;
+      gcash_qr_url: string;
       payment_instructions: string;
       ai_verification_enabled: boolean;
       auto_fulfill_enabled: boolean;
       openrouter_model: string;
+      openrouter_fallback_models: string[];
       receipt_purge_timezone: string;
       currency_pack_silver: number;
       currency_pack_gold: number;
@@ -258,10 +293,15 @@ export default function StoreControlManager() {
         contact_label: overrides?.contact_label ?? contactLabel,
         contact_url: overrides?.contact_url ?? contactUrl,
         store_enabled: overrides?.store_enabled ?? storeEnabled,
+        gcash_number: overrides?.gcash_number ?? gcashNumber,
+        gcash_name: overrides?.gcash_name ?? gcashName,
+        gcash_qr_url: overrides?.gcash_qr_url ?? gcashQrUrl,
         payment_instructions: overrides?.payment_instructions ?? paymentInstructions,
         ai_verification_enabled: overrides?.ai_verification_enabled ?? aiVerificationEnabled,
         auto_fulfill_enabled: overrides?.auto_fulfill_enabled ?? autoFulfillEnabled,
         openrouter_model: overrides?.openrouter_model ?? openrouterModel,
+        openrouter_fallback_models:
+          overrides?.openrouter_fallback_models ?? openrouterFallbackModels,
         receipt_purge_timezone: overrides?.receipt_purge_timezone ?? receiptPurgeTimezone,
         currency_pack_silver: overrides?.currency_pack_silver ?? currencyPackSilver,
         currency_pack_gold: overrides?.currency_pack_gold ?? currencyPackGold,
@@ -338,6 +378,146 @@ export default function StoreControlManager() {
     );
   };
 
+  const handleProfileSetCoverUpload = async (label: string, file: File) => {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      showError('Please upload a PNG, JPG, or WEBP image.', 'Unsupported File');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showError('Cover image must be 5 MB or smaller.', 'File Too Large');
+      return;
+    }
+
+    setUploadingCoverLabel(label);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Failed to read image file.'));
+        };
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await axios.post('/api/admin/upload-image', {
+        fileName: file.name,
+        fileData: base64Data,
+        mimeType: file.type,
+        folder: 'covers',
+      });
+
+      const uploadedUrl = res.data?.url;
+      if (!uploadedUrl) {
+        throw new Error('No image URL returned from server.');
+      }
+
+      const next = profileSets.map((ps) =>
+        ps.label === label ? { ...ps, cover_image: uploadedUrl } : ps
+      );
+      setProfileSets(next);
+      await persistConfig({ profile_sets: next }, true);
+      showSuccess('Account cover image uploaded and saved to Client Store.', 'Image Updated');
+    } catch (err: any) {
+      showError(
+        err?.response?.data?.error || err?.message || 'Failed to upload cover image.',
+        'Upload Failed'
+      );
+    } finally {
+      setUploadingCoverLabel(null);
+    }
+  };
+
+  const handleProfileSetGalleryUpload = async (label: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    for (const f of files) {
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) {
+        showError('All inventory images must be PNG, JPG, or WEBP.', 'Unsupported File');
+        return;
+      }
+      if (f.size > 5 * 1024 * 1024) {
+        showError(`"${f.name}" is larger than 5 MB.`, 'File Too Large');
+        return;
+      }
+    }
+
+    setUploadingCoverLabel(label);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('Failed to read image file.'));
+          };
+          reader.onerror = () => reject(new Error('Failed to read image file.'));
+          reader.readAsDataURL(file);
+        });
+
+        const res = await axios.post('/api/admin/upload-image', {
+          fileName: file.name,
+          fileData: base64Data,
+          mimeType: file.type,
+          folder: 'covers',
+        });
+        if (res.data?.url) {
+          uploadedUrls.push(res.data.url);
+        }
+      }
+
+      if (uploadedUrls.length === 0) {
+        throw new Error('No image URLs returned from server.');
+      }
+
+      const next = profileSets.map((ps) => {
+        if (ps.label !== label) return ps;
+        const currentGallery = Array.isArray(ps.gallery_images) ? ps.gallery_images : [];
+        const mergedGallery = Array.from(new Set([...currentGallery, ...uploadedUrls])).slice(0, 30);
+        const shouldSetCover =
+          !ps.cover_image || coverPresets.includes(ps.cover_image);
+        return {
+          ...ps,
+          cover_image: shouldSetCover ? uploadedUrls[0] : ps.cover_image,
+          gallery_images: mergedGallery,
+        };
+      });
+      setProfileSets(next);
+      await persistConfig({ profile_sets: next }, true);
+      showSuccess(
+        `Uploaded ${uploadedUrls.length} inventory screenshot(s) for this account.`,
+        'Inventory Images Saved'
+      );
+    } catch (err: any) {
+      showError(
+        err?.response?.data?.error || err?.message || 'Failed to upload inventory images.',
+        'Upload Failed'
+      );
+    } finally {
+      setUploadingCoverLabel(null);
+    }
+  };
+
+  const handleRemoveGalleryImage = async (label: string, imgUrl: string) => {
+    const next = profileSets.map((ps) => {
+      if (ps.label !== label) return ps;
+      const updatedGallery = (ps.gallery_images || []).filter((u) => u !== imgUrl);
+      const nextCover =
+        ps.cover_image === imgUrl
+          ? updatedGallery[0] || coverPresets[0] || '/assets/store/pack_jdm_legends.jpg'
+          : ps.cover_image;
+      return {
+        ...ps,
+        cover_image: nextCover,
+        gallery_images: updatedGallery,
+      };
+    });
+    setProfileSets(next);
+    await persistConfig({ profile_sets: next }, true);
+    showSuccess('Removed screenshot from account gallery.', 'Image Removed');
+  };
+
   const toggleToolFlag = (
     id: string,
     field: 'store_visible' | 'reseller_enabled'
@@ -402,46 +582,66 @@ export default function StoreControlManager() {
   return (
     <div className="space-y-6">
       {/* Top Action & Summary Bar */}
-      <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 flex-1">
-          <div>
-            <p className="text-[10px] uppercase tracking-wider text-white/40 font-semibold">Store Status</p>
-            <p className={`text-lg font-semibold mt-1 ${storeEnabled ? 'text-emerald-400' : 'text-amber-400'}`}>
+      <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-2xl p-6 space-y-5">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="p-4 rounded-xl bg-[#0f0f12] border border-[#1c1c22] min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-white/45 font-semibold truncate">
+              Store Status
+            </p>
+            <p
+              className={`text-lg font-semibold mt-1.5 whitespace-nowrap ${
+                storeEnabled ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
               {storeEnabled ? 'Live & Open' : 'Paused'}
             </p>
           </div>
-          <div>
-            <p className="text-[10px] uppercase tracking-wider text-white/40 font-semibold">Visible Profile Sets</p>
-            <p className="text-lg font-mono font-semibold text-white mt-1 tabular-nums">
+          <div className="p-4 rounded-xl bg-[#0f0f12] border border-[#1c1c22] min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-white/45 font-semibold truncate">
+              Visible Base Accounts
+            </p>
+            <p className="text-lg font-mono font-semibold text-white mt-1.5 tabular-nums whitespace-nowrap">
               {visibleSetsCount} / {profileSets.length}
             </p>
           </div>
-          <div>
-            <p className="text-[10px] uppercase tracking-wider text-white/40 font-semibold">Store / Reseller Tools</p>
-            <p className="text-lg font-mono font-semibold text-white mt-1 tabular-nums">
+          <div className="p-4 rounded-xl bg-[#0f0f12] border border-[#1c1c22] min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-white/45 font-semibold truncate">
+              Store / Reseller Tools
+            </p>
+            <p className="text-lg font-mono font-semibold text-white mt-1.5 tabular-nums whitespace-nowrap">
               {visibleToolsCount} / {resellerToolsCount}
             </p>
           </div>
-          <div>
-            <p className="text-[10px] uppercase tracking-wider text-white/40 font-semibold">Pending Orders</p>
-            <p className="text-lg font-mono font-semibold text-[#d4af37] mt-1 tabular-nums">
+          <div className="p-4 rounded-xl bg-[#0f0f12] border border-[#1c1c22] min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-white/45 font-semibold truncate">
+              Pending Orders
+            </p>
+            <p className="text-lg font-mono font-semibold text-[#d4af37] mt-1.5 tabular-nums whitespace-nowrap">
               {pendingOrdersCount}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="pt-4 border-t border-[#18181b] flex flex-wrap items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={() => setSimulatorOpen(true)}
+            className="px-3.5 py-2.5 bg-[#111] hover:bg-[#1a1a1a] border border-[#d4af37]/50 rounded-lg text-xs font-semibold text-[#d4af37] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Simulate Payment</span>
+          </button>
           <button
             type="button"
             onClick={() => loadAll(true)}
-            className="px-3.5 py-2.5 bg-[#111] hover:bg-[#1a1a1a] border border-[#222] rounded-lg text-xs text-white/70 hover:text-white inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="px-3.5 py-2.5 bg-[#111] hover:bg-[#1a1a1a] border border-[#222] rounded-lg text-xs text-white/70 hover:text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-4 h-4" />
             <span>Refresh</span>
           </button>
           <Link
             to="/"
-            className="px-4 py-2.5 bg-[#111] hover:bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors"
+            className="px-4 py-2.5 bg-[#111] hover:bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
             <Store className="w-4 h-4 text-[#d4af37]" />
             <span>View Client Store</span>
@@ -451,7 +651,7 @@ export default function StoreControlManager() {
             type="button"
             disabled={saving}
             onClick={() => persistConfig()}
-            className="px-5 py-2.5 bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-50 text-black rounded-lg text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="px-5 py-2.5 bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-50 text-black rounded-lg text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>{saving ? 'Saving...' : 'Save Changes'}</span>
@@ -462,7 +662,7 @@ export default function StoreControlManager() {
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center gap-2 bg-[#0a0a0a] border border-[#1a1a1a] p-1.5 rounded-xl">
         {[
-          { id: 'sets', label: `Profile Sets (${profileSets.length})`, icon: Files },
+          { id: 'sets', label: `Base Accounts (${profileSets.length})`, icon: Files },
           { id: 'tools', label: `Tools & Services (${tools.length})`, icon: Wrench },
           { id: 'orders', label: `Client Orders (${orders.length})`, icon: ShoppingBag },
           { id: 'settings', label: 'Storefront Settings', icon: Settings },
@@ -483,18 +683,18 @@ export default function StoreControlManager() {
         ))}
       </div>
 
-      {/* SUB-TAB 1: PROFILE SETS VISIBILITY & PRICING */}
+      {/* SUB-TAB 1: BASE ACCOUNTS VISIBILITY & PRICING */}
       {subTab === 'sets' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between text-xs text-white/50 px-1">
             <p>
-              Toggle which profile sets appear in the public Client Store and which sets Resellers are allowed to use. Visibility toggles apply immediately.
+              Control which Base Accounts appear in the public Client Store, edit their display name, price, and cover photo, and toggle Reseller access.
             </p>
           </div>
 
           {profileSets.length === 0 ? (
             <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-2xl p-12 text-center text-sm text-white/40">
-              No profile sets found. Add profile sets in the Profile Sets tab first.
+              No base accounts found. Add your source accounts in the Base Accounts tab first.
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4">
@@ -516,7 +716,7 @@ export default function StoreControlManager() {
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-white truncate">{ps.display_name}</p>
                         <p className="text-xs font-mono text-white/40 mt-0.5 tabular-nums">
-                          Vault Key: {ps.label} · {ps.vehicle_count} Vehicles
+                          Base Account: {ps.label} · {ps.vehicle_count} Vehicles
                         </p>
                       </div>
                     </div>
@@ -575,23 +775,7 @@ export default function StoreControlManager() {
                         className="w-full px-3 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs font-mono text-white outline-none focus:border-[#d4af37]/60 tabular-nums"
                       />
                     </div>
-                    <div className="md:col-span-3">
-                      <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
-                        Cover Studio Image
-                      </label>
-                      <select
-                        value={ps.cover_image}
-                        onChange={(e) => updateProfileSetField(ps.label, 'cover_image', e.target.value)}
-                        className="w-full px-3 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/60"
-                      >
-                        {coverPresets.map((img, i) => (
-                          <option key={img} value={img}>
-                            Studio Cover {i + 1} ({img.split('/').pop()?.replace('.jpg', '')})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="md:col-span-3">
+                    <div className="md:col-span-6">
                       <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
                         Store Description
                       </label>
@@ -601,6 +785,156 @@ export default function StoreControlManager() {
                         onChange={(e) => updateProfileSetField(ps.label, 'description', e.target.value)}
                         className="w-full px-3 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/60"
                       />
+                    </div>
+                    <div className="md:col-span-12 space-y-3">
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
+                          Main Card Cover Image (Upload Photo, Paste URL, or Pick Preset)
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <label
+                            className={`px-3.5 py-2 bg-[#d4af37]/15 hover:bg-[#d4af37]/25 border border-[#d4af37]/40 text-[#d4af37] font-semibold text-xs rounded-lg inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 ${
+                              uploadingCoverLabel === ps.label ? 'opacity-60 pointer-events-none' : ''
+                            }`}
+                          >
+                            {uploadingCoverLabel === ps.label ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {uploadingCoverLabel === ps.label ? 'Uploading...' : 'Upload Cover'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleProfileSetCoverUpload(ps.label, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+
+                          <input
+                            type="text"
+                            value={ps.cover_image}
+                            onChange={(e) => updateProfileSetField(ps.label, 'cover_image', e.target.value)}
+                            placeholder="Paste image URL (https://...) or upload a file..."
+                            className="flex-1 min-w-0 px-3 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs font-mono text-white outline-none focus:border-[#d4af37]/60"
+                          />
+
+                          <select
+                            value={coverPresets.includes(ps.cover_image) ? ps.cover_image : ''}
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                updateProfileSetField(ps.label, 'cover_image', e.target.value);
+                              }
+                            }}
+                            className="sm:w-52 px-3 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/60 shrink-0"
+                          >
+                            <option value="">Studio Presets...</option>
+                            {coverPresets.map((img, i) => (
+                              <option key={img} value={img}>
+                                Studio Cover {i + 1} ({img.split('/').pop()?.replace('.jpg', '')})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#181818]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                          <div>
+                            <p className="text-[10px] uppercase tracking-wider text-white/60 font-semibold">
+                              Account Inventory Screenshots Gallery ({(ps.gallery_images || []).length} Photo{(ps.gallery_images || []).length === 1 ? '' : 's'})
+                            </p>
+                            <p className="text-[11px] text-white/40">
+                              Upload multiple screenshots showing this account&apos;s garage, cars, stats, and inventory for customers to browse.
+                            </p>
+                          </div>
+
+                          <label
+                            className={`px-3.5 py-2 bg-[#d4af37] hover:bg-[#c4a030] text-black font-bold text-xs rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0 ${
+                              uploadingCoverLabel === ps.label ? 'opacity-60 pointer-events-none' : ''
+                            }`}
+                          >
+                            {uploadingCoverLabel === ps.label ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Plus className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {uploadingCoverLabel === ps.label ? 'Uploading...' : 'Upload Inventory Photos (Multi-Select)'}
+                            </span>
+                            <input
+                              type="file"
+                              multiple
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              onChange={(e) => {
+                                handleProfileSetGalleryUpload(ps.label, e.target.files);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        {(ps.gallery_images || []).length > 0 ? (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5 mt-2">
+                            {(ps.gallery_images || []).map((imgUrl, idx) => {
+                              const isCover = ps.cover_image === imgUrl;
+                              return (
+                                <div
+                                  key={`${imgUrl}-${idx}`}
+                                  className={`group relative aspect-[16/10] rounded-lg overflow-hidden bg-[#050505] border ${
+                                    isCover ? 'border-[#d4af37]' : 'border-[#222]'
+                                  }`}
+                                >
+                                  <img
+                                    src={imgUrl}
+                                    alt={`${ps.display_name} inventory ${idx + 1}`}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                  <div className="absolute inset-x-0 bottom-0 bg-black/80 px-1.5 py-1 flex items-center justify-between gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = profileSets.map((item) =>
+                                          item.label === ps.label ? { ...item, cover_image: imgUrl } : item
+                                        );
+                                        setProfileSets(next);
+                                        persistConfig({ profile_sets: next }, true);
+                                      }}
+                                      className={`text-[9px] font-semibold px-1.5 py-0.5 rounded cursor-pointer ${
+                                        isCover
+                                          ? 'bg-[#d4af37] text-black'
+                                          : 'bg-white/10 text-white/80 hover:bg-white/20'
+                                      }`}
+                                    >
+                                      {isCover ? 'Cover' : 'Set Cover'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveGalleryImage(ps.label, imgUrl)}
+                                      className="p-0.5 rounded bg-red-950/80 text-red-300 hover:text-white cursor-pointer"
+                                      title="Remove screenshot"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="p-3 rounded-lg bg-[#050505] border border-dashed border-[#222] text-xs text-white/35 text-center">
+                            No inventory screenshots uploaded yet. Click &ldquo;Upload Inventory Photos&rdquo; to select multiple screenshots at once.
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -963,6 +1297,96 @@ export default function StoreControlManager() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
+                  GCash Receiver Number (Must Match on Receipt)
+                </label>
+                <input
+                  type="text"
+                  value={gcashNumber}
+                  onChange={(e) => setGcashNumber(e.target.value)}
+                  placeholder="+63 912 396 3204"
+                  className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-sm font-mono text-[#d4af37] outline-none focus:border-[#d4af37]/60"
+                />
+                <p className="text-[11px] text-white/40 mt-1">
+                  AI verifies the 10-digit mobile number on uploaded GCash Express Send receipts.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
+                  GCash Receiver Display Name (Shown in Checkout · Not Enforced by AI)
+                </label>
+                <input
+                  type="text"
+                  value={gcashName}
+                  onChange={(e) => setGcashName(e.target.value)}
+                  placeholder="Karl Abalunan (KA•L A.)"
+                  className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-sm text-white outline-none focus:border-[#d4af37]/60"
+                />
+                <p className="text-[11px] text-white/40 mt-1">
+                  Any name on the receipt (<span className="font-mono text-white/75">KA•L A.</span>, <span className="font-mono text-white/75">Karl</span>, <span className="font-mono text-white/75">Kar</span>, etc.) is accepted — only the GCash number must match.
+                </p>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
+                  GCash QR Code Image (Optional — Displayed in Checkout Step 2)
+                </label>
+                {gcashQrUrl ? (
+                  <div className="p-3.5 rounded-lg bg-[#050505] border border-[#222] flex flex-col sm:flex-row items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={gcashQrUrl}
+                        alt="GCash QR Preview"
+                        className="w-20 h-20 object-contain rounded bg-white p-1 border border-[#333]"
+                      />
+                      <div className="text-xs space-y-1">
+                        <p className="text-white font-semibold">GCash QR Code Active</p>
+                        <p className="text-white/45">
+                          Clients can scan this QR code directly in Checkout Step 2.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGcashQrUrl('')}
+                      className="px-3 py-1.5 rounded-lg bg-red-950/30 hover:bg-red-950/50 border border-red-900/50 text-xs text-red-300 cursor-pointer shrink-0"
+                    >
+                      Remove QR Code
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[#050505] border border-dashed border-[#2a2a32] hover:border-[#d4af37]/60 cursor-pointer transition-colors">
+                    <div className="flex items-center gap-2.5 text-xs text-white/75">
+                      <Upload className="w-4 h-4 text-[#d4af37] shrink-0" />
+                      <span>Upload GCash QR Code image (PNG, JPG, WEBP)</span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#d4af37]">Choose Image</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        if (file.size > 1_800_000) {
+                          showError('QR image must be under 1.8 MB.', 'File Too Large');
+                          return;
+                        }
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setGcashQrUrl(reader.result);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+
               <div className="md:col-span-2">
                 <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
                   Payment Instructions (Shown to Clients in Step 2 &amp; Checked by AI)
@@ -971,14 +1395,14 @@ export default function StoreControlManager() {
                   rows={3}
                   value={paymentInstructions}
                   onChange={(e) => setPaymentInstructions(e.target.value)}
-                  placeholder="GCash: 09XX-XXX-XXXX (Name) | PayPal: pay@store.com | USDT (TRC20): T..."
+                  placeholder="Send the exact order total via GCash Express Send to +63 912 396 3204 — Karl Abalunan (KA•L A.)..."
                   className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-sm text-white outline-none focus:border-[#d4af37]/60"
                 />
               </div>
 
               <div>
                 <label className="block text-[10px] uppercase tracking-wider text-white/40 mb-1.5 font-semibold">
-                  OpenRouter Vision Model ID
+                  Primary OpenRouter Vision Model ID
                 </label>
                 <input
                   type="text"
@@ -1010,6 +1434,147 @@ export default function StoreControlManager() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Fallback OpenRouter Vision Models Chain */}
+              <div className="md:col-span-2 pt-3 border-t border-[#1c1c21] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h5 className="text-xs font-semibold text-white">
+                      Fallback AI Vision Models (Auto-Failover Chain)
+                    </h5>
+                    <p className="text-[11px] text-white/45 mt-0.5">
+                      If the primary model is rate-limited, offline, or fails to parse a receipt, the verifier automatically tries each fallback model in order (#1 → #2 → #3...).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenrouterFallbackModels([...DEFAULT_FALLBACK_MODELS])}
+                    className="px-3 py-1.5 bg-[#141418] hover:bg-[#1e1e24] border border-[#2a2a32] rounded-lg text-xs text-white/70 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    Reset Default Fallbacks
+                  </button>
+                </div>
+
+                {/* Add Fallback Input + Quick Add Presets */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    list="openrouter-model-presets"
+                    value={newFallbackModelInput}
+                    onChange={(e) => setNewFallbackModelInput(e.target.value)}
+                    placeholder="Enter OpenRouter vision model ID (e.g. openai/gpt-4o-mini)"
+                    className="flex-1 px-3.5 py-2 bg-[#050505] border border-[#222] rounded-lg text-xs font-mono text-white outline-none focus:border-[#d4af37]/60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = newFallbackModelInput.trim();
+                      if (!val) return;
+                      setOpenrouterFallbackModels((prev) =>
+                        prev.includes(val) ? prev : [...prev, val]
+                      );
+                      setNewFallbackModelInput('');
+                    }}
+                    className="px-4 py-2 bg-[#d4af37]/15 hover:bg-[#d4af37]/25 border border-[#d4af37]/40 rounded-lg text-xs font-semibold text-[#d4af37] inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Fallback Model</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] uppercase tracking-wider text-white/35 font-semibold mr-1">
+                    Quick Add:
+                  </span>
+                  {OPENROUTER_MODEL_PRESETS.map((preset) => {
+                    const alreadyAdded = openrouterFallbackModels.includes(preset);
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={alreadyAdded}
+                        onClick={() =>
+                          setOpenrouterFallbackModels((prev) =>
+                            prev.includes(preset) ? prev : [...prev, preset]
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                          alreadyAdded
+                            ? 'bg-emerald-950/30 border-emerald-800/40 text-emerald-400/70 cursor-default'
+                            : 'bg-[#08080a] hover:bg-[#141418] border-[#222] text-white/75 hover:text-white'
+                        }`}
+                      >
+                        {alreadyAdded ? `✓ ${preset}` : `+ ${preset}`}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Ordered Fallback Chain List */}
+                <div className="space-y-1.5">
+                  {openrouterFallbackModels.map((modelId, idx) => (
+                    <div
+                      key={`${modelId}-${idx}`}
+                      className="px-3.5 py-2 rounded-lg bg-[#050505] border border-[#1d1d22] flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="px-2 py-0.5 rounded bg-[#141418] border border-[#26262e] font-mono text-[10px] text-[#d4af37] font-bold shrink-0">
+                          Fallback #{idx + 1}
+                        </span>
+                        <span className="font-mono text-xs text-white truncate">{modelId}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() =>
+                            setOpenrouterFallbackModels((prev) => {
+                              if (idx === 0) return prev;
+                              const copy = [...prev];
+                              const temp = copy[idx - 1];
+                              copy[idx - 1] = copy[idx];
+                              copy[idx] = temp;
+                              return copy;
+                            })
+                          }
+                          className="px-2 py-1 rounded text-[11px] font-mono text-white/50 hover:text-white disabled:opacity-25 cursor-pointer"
+                          title="Move up in priority"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === openrouterFallbackModels.length - 1}
+                          onClick={() =>
+                            setOpenrouterFallbackModels((prev) => {
+                              if (idx >= prev.length - 1) return prev;
+                              const copy = [...prev];
+                              const temp = copy[idx + 1];
+                              copy[idx + 1] = copy[idx];
+                              copy[idx] = temp;
+                              return copy;
+                            })
+                          }
+                          className="px-2 py-1 rounded text-[11px] font-mono text-white/50 hover:text-white disabled:opacity-25 cursor-pointer"
+                          title="Move down in priority"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenrouterFallbackModels((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="w-7 h-7 flex items-center justify-center rounded-md text-red-400/60 hover:text-red-400 hover:bg-red-950/30 cursor-pointer"
+                          title="Remove fallback model"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="md:col-span-2 pt-3 border-t border-[#1c1c21]">
@@ -1274,6 +1839,17 @@ export default function StoreControlManager() {
           </div>
         </div>
       )}
+
+      <PaymentWorkflowSimulatorModal
+        open={simulatorOpen}
+        onClose={() => setSimulatorOpen(false)}
+        currencySymbol={currencySymbol || '₱'}
+        storeName={storeName || 'CarX Street KarloWorks'}
+        onOrderRecorded={() => {
+          loadAll(false);
+          setSubTab('orders');
+        }}
+      />
     </div>
   );
 }

@@ -56,6 +56,7 @@ const tools = [
   { id: 'nomaps_bug_fixer', name: 'Profile / No-Maps Bug Fixer', icon: ShieldCheck, color: 'bg-emerald-500', desc: 'Fix missing root keys, orphan cars, unowned save points & no-maps bugs' },
   { id: 'part_remover', name: 'Car Part Remover', icon: Scissors, color: 'bg-rose-500', desc: 'Strip custom styling parts & body kits' },
   { id: 'currency_edit', name: 'Currency Editor', icon: Coins, color: 'bg-yellow-500', desc: 'Edit Silver, Gold, and XP' },
+  { id: 'max_xp_boost', name: 'Max Level XP Boost', icon: Zap, color: 'bg-amber-500', desc: 'Set driver experience to 93,000 XP (Max Level)' },
   { id: 'battle_pass', name: 'EP Points 1k+ Street Pass', icon: Trophy, color: 'bg-amber-500', desc: 'EP points 1k+ street pass & task completer' },
   { id: 'plate_unlocker', name: 'Plate Unlocker', icon: Tag, color: 'bg-indigo-500', desc: 'Unlock all license plates' },
   { id: 'avatar_banner_frame_unlocker', name: 'Profile Cosmetics Unlocker', icon: Unlock, color: 'bg-purple-500', desc: 'Unlock all avatars, banners, & frames' },

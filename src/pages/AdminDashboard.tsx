@@ -168,7 +168,11 @@ export default function AdminDashboard() {
   const [baseEmail, setBaseEmail] = useState('');
   const [basePassword, setBasePassword] = useState('');
   const [baseDesc, setBaseDesc] = useState('');
+  const [basePrice, setBasePrice] = useState<string>('150');
+  const [baseCoverUrl, setBaseCoverUrl] = useState('');
+  const [baseGalleryUrls, setBaseGalleryUrls] = useState<string[]>([]);
   const [testingBaseId, setTestingBaseId] = useState<string | null>(null);
+  const [uploadingBaseCoverId, setUploadingBaseCoverId] = useState<string | null>(null);
 
   // Custom Delete Confirmation State
   const [deleteTargetItem, setDeleteTargetItem] = useState<any | null>(null);
@@ -280,8 +284,13 @@ export default function AdminDashboard() {
     setUploadingModalFile(true);
     try {
       const publicUrl = await handleFileUploadToSupabase(file);
-      setVThumbUrl(publicUrl);
-      showSuccess("Image uploaded to Supabase Storage 'images' bucket!", "Upload Successful");
+      if (activeTab === 'base-accounts') {
+        setBaseCoverUrl((prev) => prev || publicUrl);
+        setBaseGalleryUrls((prev) => Array.from(new Set([...prev, publicUrl])));
+      } else {
+        setVThumbUrl(publicUrl);
+      }
+      showSuccess("Image uploaded successfully!", "Upload Successful");
     } catch (err: any) {
       showError(err.response?.data?.error || err.message || "Failed to upload image", "Upload Error");
     } finally {
@@ -289,16 +298,93 @@ export default function AdminDashboard() {
     }
   };
 
-  // Fetch available profile sets
+  const handleBaseModalGalleryUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingModalFile(true);
+    try {
+      const fileArray = Array.from(files);
+      const uploadedUrls: string[] = [];
+      for (const file of fileArray) {
+        const publicUrl = await handleFileUploadToSupabase(file);
+        uploadedUrls.push(publicUrl);
+      }
+      if (uploadedUrls.length > 0) {
+        setBaseCoverUrl((prev) => prev || uploadedUrls[0]);
+        setBaseGalleryUrls((prev) => Array.from(new Set([...prev, ...uploadedUrls])));
+        showSuccess(
+          `Uploaded ${uploadedUrls.length} inventory screenshot${uploadedUrls.length > 1 ? 's' : ''}!`,
+          "Inventory Photos Uploaded"
+        );
+      }
+    } catch (err: any) {
+      showError(err.response?.data?.error || err.message || "Failed to upload inventory photos", "Upload Error");
+    } finally {
+      setUploadingModalFile(false);
+    }
+  };
+
+  const handleBaseAccountRowCoverUpload = async (baseAcc: any, files: FileList | null) => {
+    if (!files || files.length === 0 || !baseAcc?.id) return;
+    setUploadingBaseCoverId(baseAcc.id);
+    try {
+      const fileArray = Array.from(files);
+      const uploadedUrls: string[] = [];
+      for (const file of fileArray) {
+        const publicUrl = await handleFileUploadToSupabase(file);
+        uploadedUrls.push(publicUrl);
+      }
+      if (uploadedUrls.length === 0) return;
+
+      const existingGallery: string[] = Array.isArray(baseAcc.gallery_images)
+        ? baseAcc.gallery_images
+        : baseAcc.cover_image
+        ? [baseAcc.cover_image]
+        : [];
+      const mergedGallery = Array.from(new Set([...existingGallery, ...uploadedUrls]));
+      const nextCover = baseAcc.cover_image || uploadedUrls[0];
+
+      await axios.put(`/api/admin/base-accounts/${baseAcc.id}`, {
+        cover_image: nextCover,
+        gallery_images: mergedGallery,
+      });
+      setData((prev) =>
+        (Array.isArray(prev) ? prev : []).map((row) =>
+          row.id === baseAcc.id
+            ? { ...row, cover_image: nextCover, gallery_images: mergedGallery }
+            : row
+        )
+      );
+      showSuccess(
+        `Uploaded ${uploadedUrls.length} inventory photo${uploadedUrls.length > 1 ? 's' : ''} for "${baseAcc.label}".`,
+        "Inventory Photos Saved"
+      );
+    } catch (err: any) {
+      showError(err.response?.data?.error || err.message || "Failed to upload inventory photos", "Upload Error");
+    } finally {
+      setUploadingBaseCoverId(null);
+    }
+  };
+
+  // Fetch available base accounts & profile sets for Vehicle Images vault selector
   const fetchProfileSets = async () => {
     try {
-      const res = await axios.get('/api/admin/profile-sets');
-      setAllSets(res.data || []);
-      if (res.data && res.data.length > 0 && !selectedVaultLabel) {
-        setSelectedVaultLabel(res.data[0].label);
+      const [baseRes, setsRes] = await Promise.all([
+        axios.get('/api/admin/base-accounts').catch(() => ({ data: [] })),
+        axios.get('/api/admin/profile-sets').catch(() => ({ data: [] })),
+      ]);
+      const baseList = (Array.isArray(baseRes.data) ? baseRes.data : []).map((b: any) => ({
+        id: b.id,
+        label: b.label,
+        description: `Base Account (${b.email})`,
+      }));
+      const setsList = Array.isArray(setsRes.data) ? setsRes.data : [];
+      const combined = [...baseList, ...setsList];
+      setAllSets(combined);
+      if (combined.length > 0 && !selectedVaultLabel) {
+        setSelectedVaultLabel(combined[0].label);
       }
     } catch (err) {
-      console.error('Failed to load profile sets:', err);
+      console.error('Failed to load source accounts/sets:', err);
     }
   };
 
@@ -633,16 +719,25 @@ export default function AdminDashboard() {
         if (!baseLabel.trim() || !baseEmail.trim() || !basePassword.trim()) {
           throw new Error("Label, Email, and Password are required for Base Accounts.");
         }
+        const mergedGallery = Array.from(
+          new Set([
+            ...(baseCoverUrl.trim() ? [baseCoverUrl.trim()] : []),
+            ...baseGalleryUrls,
+          ])
+        );
         const createRes = await axios.post('/api/admin/base-accounts', {
           label: baseLabel.trim(),
           email: baseEmail.trim(),
           password: basePassword.trim(),
-          description: baseDesc.trim()
+          description: baseDesc.trim(),
+          price: Number(basePrice) >= 0 ? Number(basePrice) : 150,
+          cover_image: baseCoverUrl.trim() || mergedGallery[0] || undefined,
+          gallery_images: mergedGallery,
         });
         if (createRes.data) {
           setData(prev => [createRes.data, ...(Array.isArray(prev) ? prev.filter(x => x.id !== createRes.data.id) : [])]);
         }
-        showSuccess(`Base source account "${baseLabel.trim()}" registered successfully!`, "Base Account Added");
+        showSuccess(`Base source account "${baseLabel.trim()}" registered and added to Client Store!`, "Base Account Added");
       } else if (activeTab === 'users') {
         if (!userEmail.trim() || !userPassword) throw new Error("Email and Password are required.");
         const createRes = await axios.post('/api/auth/register', {
@@ -682,6 +777,9 @@ export default function AdminDashboard() {
       setBaseEmail('');
       setBasePassword('');
       setBaseDesc('');
+      setBasePrice('150');
+      setBaseCoverUrl('');
+      setBaseGalleryUrls([]);
       setVDescId('');
       setVThumbUrl('');
       setFileName(null);
@@ -1185,18 +1283,60 @@ export default function AdminDashboard() {
                       {activeTab === 'base-accounts' && (
                         <>
                           <td className="px-8 py-4 text-white font-bold">
-                            <div className="flex items-center gap-2">
-                              <Server className="w-4 h-4 text-[#d4af37]" />
-                              <span>{item.label}</span>
+                            <div className="flex items-center gap-3">
+                              <div className="w-16 h-11 rounded-lg overflow-hidden bg-[#111] border border-[#222] shrink-0 relative flex items-center justify-center">
+                                {item.cover_image ? (
+                                  <img
+                                    src={item.cover_image}
+                                    alt={item.label}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <Server className="w-4 h-4 text-[#d4af37]" />
+                                )}
+                                {Array.isArray(item.gallery_images) && item.gallery_images.length > 0 && (
+                                  <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 bg-black/80 text-[#d4af37] text-[8px] font-mono rounded border border-[#d4af37]/30">
+                                    {item.gallery_images.length} img{item.gallery_images.length > 1 ? 's' : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-col gap-1">
+                                <span>{item.label}</span>
+                                <label className="inline-flex items-center gap-1 text-[10px] text-[#d4af37] hover:underline cursor-pointer font-semibold">
+                                  {uploadingBaseCoverId === item.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Upload className="w-3 h-3" />
+                                  )}
+                                  <span>
+                                    {uploadingBaseCoverId === item.id
+                                      ? 'Uploading...'
+                                      : 'Upload Inventory Photos'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    multiple
+                                    accept="image/png,image/jpeg,image/webp"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      if (e.target.files && e.target.files.length > 0) {
+                                        handleBaseAccountRowCoverUpload(item, e.target.files);
+                                      }
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
                             </div>
                           </td>
                           <td className="px-8 py-4 text-white font-mono">
                             <div className="flex flex-col">
                               <span className="text-white font-bold">{item.email}</span>
-                              <span className="text-white/40 text-[10px]">Pass: ••••••••</span>
+                              <span className="text-white/40 text-[10px]">Pass: •••••••• · Store Price: ₱{item.price ?? 150}</span>
                             </div>
                           </td>
-                          <td className="px-8 py-4 italic text-white/40">{item.description || 'Option 3 Source Account'}</td>
+                          <td className="px-8 py-4 italic text-white/40">{item.description || 'Client Store & Reseller Source Account'}</td>
                           <td className="px-8 py-4 text-center">
                             <button
                               type="button"
@@ -1664,7 +1804,7 @@ export default function AdminDashboard() {
                   {activeTab === 'base-accounts' && (
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">Base Profile Label / Identifier</label>
+                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">Base Account Name / Label (Displayed in Client Store)</label>
                         <input 
                           type="text" 
                           required
@@ -1674,37 +1814,141 @@ export default function AdminDashboard() {
                           className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">CarX Account Email</label>
-                        <input 
-                          type="email" 
-                          required
-                          value={baseEmail}
-                          onChange={(e) => setBaseEmail(e.target.value)}
-                          placeholder="source_account@example.com"
-                          className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
-                        />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">CarX Account Email</label>
+                          <input 
+                            type="email" 
+                            required
+                            value={baseEmail}
+                            onChange={(e) => setBaseEmail(e.target.value)}
+                            placeholder="source_account@example.com"
+                            className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">CarX Account Password</label>
+                          <input 
+                            type="password" 
+                            required
+                            value={basePassword}
+                            onChange={(e) => setBasePassword(e.target.value)}
+                            placeholder="••••••••••••"
+                            className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">Store Description (Optional)</label>
+                          <input 
+                            type="text" 
+                            value={baseDesc}
+                            onChange={(e) => setBaseDesc(e.target.value)}
+                            placeholder="e.g. Full garage + max level account ready to play"
+                            className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">Store Price (₱)</label>
+                          <input 
+                            type="number" 
+                            min="0"
+                            step="1"
+                            value={basePrice}
+                            onChange={(e) => setBasePrice(e.target.value)}
+                            placeholder="150"
+                            className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
+                          />
+                        </div>
                       </div>
                       <div>
-                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">CarX Account Password</label>
-                        <input 
-                          type="password" 
-                          required
-                          value={basePassword}
-                          onChange={(e) => setBasePassword(e.target.value)}
-                          placeholder="••••••••••••"
-                          className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold">Description / Directives (Optional)</label>
-                        <input 
-                          type="text" 
-                          value={baseDesc}
-                          onChange={(e) => setBaseDesc(e.target.value)}
-                          placeholder="e.g. Primary source profile containing all unlocked items"
-                          className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50"
-                        />
+                        <label className="block text-[10px] uppercase tracking-widest text-white/40 mb-1.5 font-bold flex items-center justify-between">
+                          <span>Account Inventory Screenshots & Cover Photos (Optional)</span>
+                          <span className="text-[9px] text-[#d4af37]">Multi-Select Screenshots or Paste URL</span>
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/png,image/jpeg,image/webp"
+                            id="base-account-cover-upload"
+                            className="hidden"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files.length > 0) {
+                                handleBaseModalGalleryUpload(e.target.files);
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                          <label
+                            htmlFor="base-account-cover-upload"
+                            className={`px-4 py-2.5 bg-[#d4af37]/10 hover:bg-[#d4af37]/20 border border-[#d4af37]/30 text-[#d4af37] font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 ${
+                              uploadingModalFile ? 'opacity-50 pointer-events-none' : ''
+                            }`}
+                          >
+                            {uploadingModalFile ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-[#d4af37]" />
+                            ) : (
+                              <Upload className="w-4 h-4 text-[#d4af37]" />
+                            )}
+                            <span>{uploadingModalFile ? 'Uploading...' : 'Upload Inventory Photos'}</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={baseCoverUrl}
+                            onChange={(e) => setBaseCoverUrl(e.target.value)}
+                            placeholder="OR paste primary cover image URL..."
+                            className="w-full px-3.5 py-2.5 bg-[#050505] border border-[#222] rounded-lg text-xs text-white outline-none focus:border-[#d4af37]/50 font-mono"
+                          />
+                        </div>
+                        {(baseGalleryUrls.length > 0 || baseCoverUrl) && (
+                          <div className="mt-3 p-3 border border-[#222] rounded-xl bg-[#0c0c0c] space-y-2">
+                            <div className="flex items-center justify-between text-[10px] text-white/50">
+                              <span>Uploaded Inventory Screenshots ({baseGalleryUrls.length || 1})</span>
+                              <span>Click a thumbnail to set as primary cover</span>
+                            </div>
+                            <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+                              {Array.from(new Set([...(baseCoverUrl ? [baseCoverUrl] : []), ...baseGalleryUrls])).map((imgUrl, idx) => (
+                                <div
+                                  key={`${imgUrl}-${idx}`}
+                                  onClick={() => setBaseCoverUrl(imgUrl)}
+                                  className={`relative group rounded-lg overflow-hidden border aspect-[16/10] cursor-pointer ${
+                                    baseCoverUrl === imgUrl
+                                      ? 'border-[#d4af37] ring-1 ring-[#d4af37]'
+                                      : 'border-white/10'
+                                  }`}
+                                >
+                                  <img
+                                    src={imgUrl}
+                                    alt={`Inventory ${idx + 1}`}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                  {baseCoverUrl === imgUrl && (
+                                    <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-[#d4af37] text-black text-[8px] font-bold uppercase rounded">
+                                      Cover
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setBaseGalleryUrls((prev) => prev.filter((u) => u !== imgUrl));
+                                      if (baseCoverUrl === imgUrl) {
+                                        const rem = baseGalleryUrls.filter((u) => u !== imgUrl);
+                                        setBaseCoverUrl(rem[0] || '');
+                                      }
+                                    }}
+                                    className="absolute top-1 right-1 w-4 h-4 rounded bg-black/80 text-white/80 hover:text-red-400 flex items-center justify-center text-[10px]"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
