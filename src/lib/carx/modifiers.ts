@@ -75,17 +75,83 @@ export function addMoney(
   return out;
 }
 
-export function statisticalAlignSoft(prof: any) {
+export function statisticalAlignSoft(prof: any, carsStorage?: CarsStorage | null) {
   if (!prof || typeof prof !== 'object') return prof;
-  const soft = Math.trunc(Number(prof.resources?.soft?.amount) || 0);
-  if (soft > 0) {
-    if (!prof.statistics || typeof prof.statistics !== 'object') prof.statistics = {};
-    if (!prof.statistics.statistic_total_soft || typeof prof.statistics.statistic_total_soft !== 'object') {
-      prof.statistics.statistic_total_soft = {};
+  if (!prof.resources || typeof prof.resources !== 'object') prof.resources = {};
+  if (!prof.statistics || typeof prof.statistics !== 'object') prof.statistics = {};
+
+  // 1. Clamp soft currency (Silver) to live-probed CarX 1.25.0 anti-cheat SOFT_CAP (60,000,000) and align lifetime statistic_total_soft
+  if (prof.resources.soft && typeof prof.resources.soft === 'object') {
+    const rawSoft = Math.trunc(Number(prof.resources.soft.amount) || 0);
+    const safeSoft = Math.min(Math.max(0, rawSoft), SOFT_CAP);
+    prof.resources.soft.amount = safeSoft;
+    if (safeSoft > 0) {
+      if (!prof.statistics.statistic_total_soft || typeof prof.statistics.statistic_total_soft !== 'object') {
+        prof.statistics.statistic_total_soft = {};
+      }
+      const existingSoftStat = Math.trunc(Number(prof.statistics.statistic_total_soft.amount) || 0);
+      prof.statistics.statistic_total_soft.amount = Math.max(existingSoftStat, safeSoft);
     }
-    const existing = Math.trunc(Number(prof.statistics.statistic_total_soft.amount) || 0);
-    prof.statistics.statistic_total_soft.amount = Math.max(existing, soft);
   }
+
+  // 2. Clamp hard currency (Gold) to live-probed CarX 1.25.0 anti-cheat HARD_CAP (15,000) and align lifetime statistic_total_hard
+  if (prof.resources.hard && typeof prof.resources.hard === 'object') {
+    const rawHard = Math.trunc(Number(prof.resources.hard.amount) || 0);
+    const safeHard = Math.min(Math.max(0, rawHard), HARD_CAP);
+    prof.resources.hard.amount = safeHard;
+    if (safeHard > 0) {
+      if (!prof.statistics.statistic_total_hard || typeof prof.statistics.statistic_total_hard !== 'object') {
+        prof.statistics.statistic_total_hard = {};
+      }
+      const existingHardStat = Math.trunc(Number(prof.statistics.statistic_total_hard.amount) || 0);
+      prof.statistics.statistic_total_hard.amount = Math.max(existingHardStat, safeHard);
+    }
+  }
+
+  // 3. Clamp experience to XP_CAP (93,060)
+  if (prof.resources.experience && typeof prof.resources.experience === 'object') {
+    if (prof.resources.experience.amount !== undefined) {
+      const rawXp = Math.trunc(Number(prof.resources.experience.amount) || 0);
+      prof.resources.experience.amount = Math.min(Math.max(0, rawXp), XP_CAP);
+    }
+  }
+
+  // 4. Align profile-level total distance and playing time so they are never smaller than the sum of individual car telemetry
+  if (carsStorage?.cars && typeof carsStorage.cars === 'object') {
+    let sumCarDist = 0;
+    let sumCarDriveTime = 0;
+    for (const bodyVal of Object.values(carsStorage.cars)) {
+      try {
+        const b = typeof bodyVal === 'string' ? JSON.parse(bodyVal) : bodyVal;
+        const cr = b?.consumed_resources;
+        if (cr && typeof cr === 'object') {
+          const d = Number(cr.statistic_total_distance?.amount) || 0;
+          const t = Number(cr.statistic_drive_time?.amount) || 0;
+          if (d > 0) sumCarDist += d;
+          if (t > 0) sumCarDriveTime += t;
+        }
+      } catch (_) {}
+    }
+    if (sumCarDist > 0) {
+      if (!prof.statistics.statistic_total_distance || typeof prof.statistics.statistic_total_distance !== 'object') {
+        prof.statistics.statistic_total_distance = {};
+      }
+      const curDist = Number(prof.statistics.statistic_total_distance.amount) || 0;
+      if (curDist < sumCarDist) {
+        prof.statistics.statistic_total_distance.amount = Number((sumCarDist + 25.5).toFixed(4));
+      }
+    }
+    if (sumCarDriveTime > 0) {
+      if (!prof.statistics.statistic_playing_time || typeof prof.statistics.statistic_playing_time !== 'object') {
+        prof.statistics.statistic_playing_time = {};
+      }
+      const curTime = Number(prof.statistics.statistic_playing_time.amount) || 0;
+      if (curTime < sumCarDriveTime) {
+        prof.statistics.statistic_playing_time.amount = Number((sumCarDriveTime + 120.0).toFixed(4));
+      }
+    }
+  }
+
   return prof;
 }
 
@@ -779,7 +845,7 @@ export function repairProfileAndNoMapsBug(
     }
   }
 
-  // Ensure battle_pass_event_rewards.keys is a valid deduped string array (old v76 saves may have `{}`)
+  // Ensure battle_pass_event_rewards.keys is a valid deduped ASCII string array (strip Cyrillic/homoglyph or invalid keys)
   if (!profile.battle_pass_event_rewards || typeof profile.battle_pass_event_rewards !== 'object' || Array.isArray(profile.battle_pass_event_rewards)) {
     profile.battle_pass_event_rewards = { keys: [] };
     repaired = true;
@@ -787,9 +853,18 @@ export function repairProfileAndNoMapsBug(
     profile.battle_pass_event_rewards.keys = [];
     repaired = true;
   } else {
-    profile.battle_pass_event_rewards.keys = Array.from(
-      new Set(profile.battle_pass_event_rewards.keys.map((k: any) => String(k || '').trim()).filter(Boolean))
+    const cleanBpass = Array.from(
+      new Set(
+        profile.battle_pass_event_rewards.keys
+          .map((k: any) => String(k || '').trim())
+          .filter((k: string) => Boolean(k) && /^[\x20-\x7E]+$/.test(k))
+      )
     );
+    if (cleanBpass.length !== profile.battle_pass_event_rewards.keys.length) {
+      repaired = true;
+      actionsTaken.push(`Sanitized non-ASCII/duplicate keys in 'battle_pass_event_rewards'`);
+    }
+    profile.battle_pass_event_rewards.keys = cleanBpass;
   }
 
   if (!profile.owned_styling_vinyls_categories || typeof profile.owned_styling_vinyls_categories !== 'object' || Array.isArray(profile.owned_styling_vinyls_categories)) {
@@ -874,56 +949,83 @@ export function repairProfileAndNoMapsBug(
     }
   }
 
-  // 6b. car_to_real_estate_slot
+  // 6b. car_to_real_estate_slot & 6c. real_estate_slots (enforce strict 1-to-1 bidirectional mapping, no duplicate car_ids across slots)
   if (!profile.car_to_real_estate_slot || typeof profile.car_to_real_estate_slot !== 'object' || Array.isArray(profile.car_to_real_estate_slot)) {
     profile.car_to_real_estate_slot = { keys: [], values: [] };
     repaired = true;
-  } else {
-    const keys = profile.car_to_real_estate_slot.keys;
-    const values = profile.car_to_real_estate_slot.values;
-    if (!Array.isArray(keys) || !Array.isArray(values)) {
-      profile.car_to_real_estate_slot = { keys: [], values: [] };
-      repaired = true;
+  }
+
+  const authoritativeCarToSlot = new Map<string, string>();
+  const usedSlots = new Set<string>();
+
+  const rawLinkKeys = Array.isArray(profile.car_to_real_estate_slot.keys) ? profile.car_to_real_estate_slot.keys : [];
+  const rawLinkVals = Array.isArray(profile.car_to_real_estate_slot.values) ? profile.car_to_real_estate_slot.values : [];
+  for (let i = 0; i < rawLinkKeys.length; i++) {
+    const cid = String(rawLinkKeys[i] || '').trim();
+    const slotKey = String(rawLinkVals[i] || '').trim();
+    if (
+      cid &&
+      slotKey &&
+      existingCarIds.has(cid) &&
+      isSlotBought(slotKey) &&
+      !authoritativeCarToSlot.has(cid) &&
+      !usedSlots.has(slotKey)
+    ) {
+      authoritativeCarToSlot.set(cid, slotKey);
+      usedSlots.add(slotKey);
     } else {
-      const newKeys: any[] = [];
-      const newValues: any[] = [];
-      let removedSlotCars = 0;
-      for (let i = 0; i < keys.length; i++) {
-        const k = String(keys[i]);
-        const v = values[i];
-        if (existingCarIds.has(k) && isSlotBought(String(v || ''))) {
-          newKeys.push(k);
-          newValues.push(v);
+      repaired = true;
+    }
+  }
+
+  if (profile.real_estate_slots && typeof profile.real_estate_slots === 'object') {
+    for (const [slotKey, slotData] of Object.entries(profile.real_estate_slots)) {
+      if (slotData && typeof slotData === 'object' && 'car_id' in slotData) {
+        const cid = String((slotData as any).car_id || '').trim();
+        const expectedSlot = authoritativeCarToSlot.get(cid);
+        if (expectedSlot === slotKey) {
+          // Valid and matches car_to_real_estate_slot
+          (slotData as any).car_id = cid;
+        } else if (
+          !expectedSlot &&
+          cid &&
+          existingCarIds.has(cid) &&
+          isSlotBought(slotKey) &&
+          !usedSlots.has(slotKey)
+        ) {
+          // Link was missing in car_to_real_estate_slot; adopt this valid slot
+          authoritativeCarToSlot.set(cid, slotKey);
+          usedSlots.add(slotKey);
+          (slotData as any).car_id = cid;
+          repaired = true;
         } else {
-          removedSlotCars++;
+          // Duplicate or invalid car_id assignment — remove it
+          delete (slotData as any).car_id;
+          repaired = true;
+          actionsTaken.push(`Removed duplicate/invalid car_id '${cid}' from slot '${slotKey}'`);
         }
-      }
-      if (removedSlotCars > 0) {
-        profile.car_to_real_estate_slot.keys = newKeys;
-        profile.car_to_real_estate_slot.values = newValues;
-        repaired = true;
-        actionsTaken.push(`Removed ${removedSlotCars} invalid car reference(s) in 'car_to_real_estate_slot'`);
       }
     }
   }
 
-  // 6c. real_estate_slots (remove car_id if car doesn't exist or apartment isn't bought)
-  if (profile.real_estate_slots && typeof profile.real_estate_slots === 'object') {
-    let removedSlotCarIds = 0;
-    for (const [slotKey, slotData] of Object.entries(profile.real_estate_slots)) {
-      if (slotData && typeof slotData === 'object' && 'car_id' in slotData) {
-        const carId = String((slotData as any).car_id);
-        if (!existingCarIds.has(carId) || !isSlotBought(slotKey)) {
-          delete (slotData as any).car_id;
-          removedSlotCarIds++;
-        }
-      }
+  // Ensure every authoritative car->slot mapping is also reflected in real_estate_slots
+  if (!profile.real_estate_slots || typeof profile.real_estate_slots !== 'object') {
+    profile.real_estate_slots = {};
+  }
+  for (const [cid, slotKey] of authoritativeCarToSlot.entries()) {
+    if (!profile.real_estate_slots[slotKey] || typeof profile.real_estate_slots[slotKey] !== 'object') {
+      profile.real_estate_slots[slotKey] = {};
     }
-    if (removedSlotCarIds > 0) {
+    if (profile.real_estate_slots[slotKey].car_id !== cid) {
+      profile.real_estate_slots[slotKey].car_id = cid;
       repaired = true;
-      actionsTaken.push(`Removed ${removedSlotCarIds} invalid car_id assignments in 'real_estate_slots'`);
     }
   }
+
+  profile.car_to_real_estate_slot = {
+    keys: Array.from(authoritativeCarToSlot.keys()),
+    values: Array.from(authoritativeCarToSlot.values()),
+  };
 
   return { wasRepaired: repaired, actionsTaken, carsStorage: outStorage, carsToPush };
 }
@@ -1282,7 +1384,16 @@ export function prepareWipeAndCloneData(
     );
   }
 
-  const seed = Number(sourceCarsStorage?.seed ?? clonedProfile?.cars?.seed ?? 0) || 0;
+  const maxNumericCid = Object.keys(slimItems)
+    .filter((k) => /^\d+$/.test(k))
+    .reduce((max, k) => Math.max(max, parseInt(k, 10)), 1000);
+  const rawSeed = Math.max(
+    Number(sourceCarsStorage?.seed) || 0,
+    Number(unwrapped.seed) || 0,
+    Number(clonedProfile?.cars?.seed) || 0,
+    maxNumericCid + 1
+  );
+  const seed = rawSeed;
   clonedProfile.cars = {
     seed,
     external: true,
@@ -1306,6 +1417,9 @@ export function prepareWipeAndCloneData(
     values: ['emoji_1', 'emoji_2', 'emoji_3', 'emoji_4'],
   };
 
+  // Strip source account's stale save_revision so pushPartUpdate mints/bumps the target account's revision cleanly
+  delete clonedProfile.save_revision;
+
   const newIds = new Set(Object.keys(slimItems).map(String));
   const removed = Array.from(oldTargetCarIds).filter((cid) => !newIds.has(cid));
   const carsStorageOut: CarsStorage = {
@@ -1315,7 +1429,7 @@ export function prepareWipeAndCloneData(
   };
 
   repairProfileAndNoMapsBug(clonedProfile, carsStorageOut);
-  statisticalAlignSoft(clonedProfile);
+  statisticalAlignSoft(clonedProfile, carsStorageOut);
   pruneCarLinks(clonedProfile);
   normalizeTimestamps(clonedProfile);
   clonedProfile.data_version = Math.max(Number(clonedProfile.data_version) || 0, 77);
