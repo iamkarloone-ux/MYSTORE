@@ -74,6 +74,34 @@ interface StoreToolService {
   price: number;
 }
 
+interface SelectedInjectionCarItem {
+  source_label: string;
+  key: string;
+  name: string;
+}
+
+interface InjectableCarSource {
+  label: string;
+  display_name: string;
+  car_count: number;
+}
+
+interface InjectableCatalogCar {
+  uid: string;
+  source_label: string;
+  source_name: string;
+  key: string;
+  name: string;
+  descId: string;
+  thumbnail: string | null;
+  specs: {
+    engine: string;
+    body: string;
+    transmission: string;
+    suspension: string;
+  };
+}
+
 interface BagItem {
   type: 'profile_set' | 'tool';
   id: string;
@@ -85,6 +113,8 @@ interface BagItem {
   currency_package_id?: string;
   custom_silver?: number;
   custom_gold?: number;
+  selected_cars?: SelectedInjectionCarItem[];
+  max_out?: boolean;
 }
 
 interface InspectedCar {
@@ -220,6 +250,16 @@ export default function ClientStorePage() {
   const [currencyModalTool, setCurrencyModalTool] = useState<StoreToolService | null>(null);
   const [selectedPackageId, setSelectedPackageId] = useState<string>('');
 
+  // Custom Car Injection Vehicle Selector Modal state
+  const [carInjectorModalTool, setCarInjectorModalTool] = useState<StoreToolService | null>(null);
+  const [injectableSources, setInjectableSources] = useState<InjectableCarSource[]>([]);
+  const [injectableCars, setInjectableCars] = useState<InjectableCatalogCar[]>([]);
+  const [loadingInjectableCars, setLoadingInjectableCars] = useState<boolean>(false);
+  const [selectedInjectionUids, setSelectedInjectionUids] = useState<string[]>([]);
+  const [injectionSourceFilter, setInjectionSourceFilter] = useState<string>('all');
+  const [injectionSearchQuery, setInjectionSearchQuery] = useState<string>('');
+  const [injectionMaxOut, setInjectionMaxOut] = useState<boolean>(false);
+
   // Profile Set Clone Account Setup Modal state (Account-first flow before payment)
   const [cloneModalPack, setCloneModalPack] = useState<StoreProfileSet | null>(null);
   const [selectedCloneMode, setSelectedCloneMode] = useState<'wipe_and_clone' | 'inject_only'>('wipe_and_clone');
@@ -317,10 +357,115 @@ export default function ClientStorePage() {
     }
   };
 
+  const openCarInjectorModal = async (tool: StoreToolService) => {
+    setCarInjectorModalTool(tool);
+    setInjectionSearchQuery('');
+    const existing = bag.find((i) => i.type === 'tool' && i.id === 'car_injector');
+    if (existing?.selected_cars && existing.selected_cars.length > 0) {
+      setSelectedInjectionUids(existing.selected_cars.map((c) => `${c.source_label}::${c.key}`));
+      setInjectionMaxOut(Boolean(existing.max_out));
+    } else {
+      setSelectedInjectionUids([]);
+      setInjectionMaxOut(false);
+    }
+
+    if (injectableCars.length === 0 && !loadingInjectableCars) {
+      setLoadingInjectableCars(true);
+      try {
+        const res = await axios.get('/api/store/car-injection/catalog');
+        const loadedSources = Array.isArray(res.data?.sources) ? res.data.sources : [];
+        const loadedCars = Array.isArray(res.data?.cars) ? res.data.cars : [];
+        setInjectableSources(loadedSources);
+        setInjectableCars(loadedCars);
+      } catch (err: any) {
+        showError(
+          err?.response?.data?.error || 'Unable to load injectable vehicle catalog.',
+          'Catalog Notice'
+        );
+      } finally {
+        setLoadingInjectableCars(false);
+      }
+    }
+  };
+
+  const filteredInjectableCars = useMemo(() => {
+    const q = injectionSearchQuery.trim().toLowerCase();
+    return injectableCars.filter((car) => {
+      if (injectionSourceFilter !== 'all' && car.source_label !== injectionSourceFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        car.name.toLowerCase().includes(q) ||
+        car.descId.toLowerCase().includes(q) ||
+        car.key.toLowerCase().includes(q) ||
+        car.source_name.toLowerCase().includes(q)
+      );
+    });
+  }, [injectableCars, injectionSourceFilter, injectionSearchQuery]);
+
+  const toggleInjectionCarUid = (uid: string) => {
+    setSelectedInjectionUids((prev) =>
+      prev.includes(uid) ? prev.filter((u) => u !== uid) : [...prev, uid]
+    );
+  };
+
+  const handleSelectAllFilteredCars = () => {
+    const visibleUids = filteredInjectableCars.map((c) => c.uid);
+    setSelectedInjectionUids((prev) => Array.from(new Set([...prev, ...visibleUids])));
+  };
+
+  const handleConfirmCarInjector = (openCheckout = true) => {
+    if (!carInjectorModalTool) return;
+    const chosenCars: SelectedInjectionCarItem[] = selectedInjectionUids
+      .map((uid) => {
+        const matched = injectableCars.find((c) => c.uid === uid);
+        if (matched) {
+          return {
+            source_label: matched.source_label,
+            key: matched.key,
+            name: matched.name,
+          };
+        }
+        const [source_label, key] = uid.split('::');
+        return { source_label: source_label || 'fb_firstsetsp1', key: key || '', name: key || '' };
+      })
+      .filter((c) => Boolean(c.source_label && c.key));
+
+    if (chosenCars.length === 0) {
+      showError('Please choose at least one vehicle to inject.', 'Selection Required');
+      return;
+    }
+
+    const previewNames = chosenCars
+      .slice(0, 3)
+      .map((c) => c.name)
+      .join(', ');
+    const subtitle = `${chosenCars.length} Vehicle${chosenCars.length === 1 ? '' : 's'}${
+      previewNames ? ` (${previewNames}${chosenCars.length > 3 ? ` +${chosenCars.length - 3} more` : ''})` : ''
+    }${injectionMaxOut ? ' · Max Upgrades' : ''}`;
+
+    addToBag({
+      type: 'tool',
+      id: carInjectorModalTool.id,
+      name: `${carInjectorModalTool.name} (${chosenCars.length} Vehicle${chosenCars.length === 1 ? '' : 's'})`,
+      price: carInjectorModalTool.price,
+      subtitle,
+      selected_cars: chosenCars,
+      max_out: injectionMaxOut,
+    });
+    setCarInjectorModalTool(null);
+    if (openCheckout) {
+      setCheckoutStep(verifiedAccount || accountConfirmedForNewClone ? 'payment' : 'account');
+      setBagOpen(true);
+    }
+  };
+
   const addToBag = (item: Omit<BagItem, 'quantity'>) => {
     const key = `${item.type}:${item.id}`;
     const isSingleReplace =
-      (item.type === 'tool' && item.id === 'currency_edit') || item.type === 'profile_set';
+      (item.type === 'tool' && (item.id === 'currency_edit' || item.id === 'car_injector')) ||
+      item.type === 'profile_set';
     setBag((prev) => {
       const existing = prev.find((i) => i.type === item.type && i.id === item.id);
       if (existing) {
@@ -463,22 +608,9 @@ export default function ClientStorePage() {
     return combined;
   };
 
-  const openPackInspector = async (pack: StoreProfileSet, initialTab?: 'screenshots' | 'cars') => {
-    const shots = getPackScreenshots(pack);
+  const openPackInspector = (pack: StoreProfileSet, _initialTab?: 'screenshots' | 'cars') => {
     setInspectedPack(pack);
     setActiveScreenshotIdx(0);
-    setInspectorTab(initialTab || (shots.length > 0 ? 'screenshots' : 'cars'));
-    setCarFilter('');
-    setInspectedCars([]);
-    setLoadingCars(true);
-    try {
-      const res = await axios.get(`/api/store/profile-sets/${encodeURIComponent(pack.label)}/cars`);
-      setInspectedCars(Array.isArray(res.data?.cars) ? res.data.cars : []);
-    } catch (err: any) {
-      showError(err?.response?.data?.error || 'Could not load vehicles for this collection.', 'Catalog Notice');
-    } finally {
-      setLoadingCars(false);
-    }
   };
 
   const handleVerifyAccountStep = async (e: React.FormEvent) => {
@@ -566,6 +698,8 @@ export default function ClientStorePage() {
           ...(i.currency_package_id ? { currency_package_id: i.currency_package_id } : {}),
           ...(i.custom_silver !== undefined ? { custom_silver: i.custom_silver } : {}),
           ...(i.custom_gold !== undefined ? { custom_gold: i.custom_gold } : {}),
+          ...(i.selected_cars ? { selected_cars: i.selected_cars } : {}),
+          ...(i.max_out !== undefined ? { max_out: i.max_out } : {}),
         })),
       });
       if (res.data?.order) {
@@ -1035,6 +1169,8 @@ export default function ClientStorePage() {
                 const key = `tool:${tool.id}`;
                 const added = justAddedKey === key;
                 const isCustomCurrency = tool.id === 'currency_edit';
+                const isCarInjector = tool.id === 'car_injector';
+                const existingBagItem = bag.find((i) => i.type === 'tool' && i.id === tool.id);
 
                 return (
                   <div
@@ -1044,7 +1180,11 @@ export default function ClientStorePage() {
                     <div className="space-y-2.5">
                       <p className="text-xs text-zinc-500">
                         {CATEGORY_LABELS[tool.category] || 'Service'} <span aria-hidden="true" className="mx-1">·</span>{' '}
-                        {isCustomCurrency ? `${currencyPackages.length} Packages` : 'Cloud Sync'}
+                        {isCustomCurrency
+                          ? `${currencyPackages.length} Packages`
+                          : isCarInjector
+                          ? 'Choose Your Cars'
+                          : 'Cloud Sync'}
                       </p>
                       <h3 className="text-base font-semibold text-white">{tool.name}</h3>
                       <p className="text-sm text-zinc-400 leading-relaxed">{tool.description}</p>
@@ -1052,6 +1192,11 @@ export default function ClientStorePage() {
                         <p className="text-xs font-mono text-zinc-500 tabular-nums pt-1">
                           {formatCompactSilver(currencyPackages[0].silver)}–{formatCompactSilver(currencyPackages[currencyPackages.length - 1].silver)} Silver ·{' '}
                           {currencyPackages[0].gold.toLocaleString()}–{currencyPackages[currencyPackages.length - 1].gold.toLocaleString()} Gold
+                        </p>
+                      )}
+                      {isCarInjector && existingBagItem?.selected_cars && existingBagItem.selected_cars.length > 0 && (
+                        <p className="text-xs font-mono text-[#d4af37] tabular-nums pt-1">
+                          {existingBagItem.selected_cars.length} vehicle(s) selected in bag
                         </p>
                       )}
                     </div>
@@ -1070,6 +1215,19 @@ export default function ClientStorePage() {
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
                           <span>Select &amp; Buy</span>
+                        </button>
+                      ) : isCarInjector ? (
+                        <button
+                          type="button"
+                          onClick={() => openCarInjectorModal(tool)}
+                          className="ml-auto px-4 py-2 text-xs font-semibold text-zinc-950 bg-[#d4af37] hover:bg-[#e0bd4c] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Car className="w-3.5 h-3.5" />
+                          <span>
+                            {existingBagItem?.selected_cars?.length
+                              ? `Edit Cars (${existingBagItem.selected_cars.length})`
+                              : 'Choose Vehicles'}
+                          </span>
                         </button>
                       ) : (
                         <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
@@ -1210,175 +1368,87 @@ export default function ClientStorePage() {
                 </button>
               </div>
 
-              {/* Inspector Mode Tabs: Inventory Photos vs Garage Vehicles */}
+              {/* Inventory Photos Header Bar */}
               <div className="px-4 sm:px-6 py-3 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#0c0c0f]">
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('screenshots')}
-                    className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      inspectorTab === 'screenshots'
-                        ? 'bg-[#d4af37] text-zinc-950'
-                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
-                    }`}
-                  >
+                  <span className="px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#d4af37] text-zinc-950">
                     Inventory Photos ({packScreenshots.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('cars')}
-                    className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      inspectorTab === 'cars'
-                        ? 'bg-[#d4af37] text-zinc-950'
-                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
-                    }`}
-                  >
-                    Garage Vehicles ({inspectedPack.vehicle_count})
-                  </button>
+                  </span>
                 </div>
-
-                {inspectorTab === 'cars' && (
-                  <div className="flex items-center gap-3 w-full sm:w-auto sm:flex-1 justify-end">
-                    <div className="relative flex-1 sm:max-w-xs">
-                      <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={carFilter}
-                        onChange={(e) => setCarFilter(e.target.value)}
-                        placeholder="Filter vehicles..."
-                        className="w-full pl-9 pr-3 py-1.5 bg-[#09090b] border border-zinc-800 rounded-lg text-xs text-white placeholder:text-zinc-500 outline-none focus:border-[#d4af37]/60"
-                      />
-                    </div>
-                    <span className="text-xs text-zinc-500 font-mono tabular-nums shrink-0">
-                      {filteredInspectedCars.length} shown
-                    </span>
-                  </div>
-                )}
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-                {inspectorTab === 'screenshots' ? (
-                  packScreenshots.length === 0 ? (
-                    <div className="py-16 text-center space-y-2">
-                      <p className="text-sm text-zinc-400">No inventory screenshots uploaded for this account yet.</p>
-                      <button
-                        type="button"
-                        onClick={() => setInspectorTab('cars')}
-                        className="text-xs text-[#d4af37] hover:underline cursor-pointer"
-                      >
-                        Switch to Garage Vehicles ({inspectedPack.vehicle_count})
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {/* Main Featured Inventory Screenshot */}
-                      <div className="relative rounded-xl overflow-hidden bg-black border border-zinc-800 aspect-[16/9] flex items-center justify-center">
-                        <img
-                          src={currentScreenshot}
-                          alt={`${inspectedPack.display_name} screenshot ${safeActiveIdx + 1}`}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-contain"
-                        />
-                        {packScreenshots.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActiveScreenshotIdx((prev) =>
-                                  prev <= 0 ? packScreenshots.length - 1 : prev - 1
-                                )
-                              }
-                              className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg bg-black/75 hover:bg-black text-white border border-zinc-700 flex items-center justify-center transition-colors cursor-pointer"
-                              aria-label="Previous screenshot"
-                            >
-                              <ArrowLeft className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActiveScreenshotIdx((prev) =>
-                                  prev >= packScreenshots.length - 1 ? 0 : prev + 1
-                                )
-                              }
-                              className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg bg-black/75 hover:bg-black text-white border border-zinc-700 flex items-center justify-center transition-colors cursor-pointer"
-                              aria-label="Next screenshot"
-                            >
-                              <ArrowRight className="w-4 h-4" />
-                            </button>
-                            <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded bg-black/80 border border-zinc-700 text-xs font-mono text-zinc-200">
-                              {safeActiveIdx + 1} / {packScreenshots.length}
-                            </div>
-                          </>
-                        )}
-                      </div>
-
-                      {/* Thumbnail Strip */}
+                {packScreenshots.length === 0 ? (
+                  <div className="py-16 text-center space-y-2">
+                    <p className="text-sm text-zinc-400">No inventory screenshots uploaded for this account yet.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Main Featured Inventory Screenshot */}
+                    <div className="relative rounded-xl overflow-hidden bg-black border border-zinc-800 aspect-[16/9] flex items-center justify-center">
+                      <img
+                        src={currentScreenshot}
+                        alt={`${inspectedPack.display_name} screenshot ${safeActiveIdx + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-contain"
+                      />
                       {packScreenshots.length > 1 && (
-                        <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2.5">
-                          {packScreenshots.map((imgUrl, idx) => (
-                            <button
-                              key={`${imgUrl}-${idx}`}
-                              type="button"
-                              onClick={() => setActiveScreenshotIdx(idx)}
-                              className={`relative aspect-[16/10] rounded-lg overflow-hidden border transition-all cursor-pointer ${
-                                idx === safeActiveIdx
-                                  ? 'border-[#d4af37] ring-2 ring-[#d4af37]/40'
-                                  : 'border-zinc-800 opacity-60 hover:opacity-100'
-                              }`}
-                            >
-                              <img
-                                src={imgUrl}
-                                alt={`Inventory thumbnail ${idx + 1}`}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            </button>
-                          ))}
-                        </div>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveScreenshotIdx((prev) =>
+                                prev <= 0 ? packScreenshots.length - 1 : prev - 1
+                              )
+                            }
+                            className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg bg-black/75 hover:bg-black text-white border border-zinc-700 flex items-center justify-center transition-colors cursor-pointer"
+                            aria-label="Previous screenshot"
+                          >
+                            <ArrowLeft className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveScreenshotIdx((prev) =>
+                                prev >= packScreenshots.length - 1 ? 0 : prev + 1
+                              )
+                            }
+                            className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg bg-black/75 hover:bg-black text-white border border-zinc-700 flex items-center justify-center transition-colors cursor-pointer"
+                            aria-label="Next screenshot"
+                          >
+                            <ArrowRight className="w-4 h-4" />
+                          </button>
+                          <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded bg-black/80 border border-zinc-700 text-xs font-mono text-zinc-200">
+                            {safeActiveIdx + 1} / {packScreenshots.length}
+                          </div>
+                        </>
                       )}
                     </div>
-                  )
-                ) : loadingCars ? (
-                  <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
-                    <Loader2 className="w-6 h-6 animate-spin text-[#d4af37]" />
-                    <p className="text-xs">Loading vehicles in this account...</p>
-                  </div>
-                ) : filteredInspectedCars.length === 0 ? (
-                  <p className="py-12 text-center text-sm text-zinc-500">
-                    No vehicles match your filter.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {filteredInspectedCars.map((car) => (
-                      <div
-                        key={car.key}
-                        className="bg-[#0b0b0e] border border-zinc-800/80 rounded-lg overflow-hidden flex flex-col"
-                      >
-                        <div className="aspect-[16/10] bg-zinc-950 flex items-center justify-center overflow-hidden">
-                          {car.thumbnail && !failedImages[`car:${car.key}`] ? (
+
+                    {/* Thumbnail Strip */}
+                    {packScreenshots.length > 1 && (
+                      <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2.5">
+                        {packScreenshots.map((imgUrl, idx) => (
+                          <button
+                            key={`${imgUrl}-${idx}`}
+                            type="button"
+                            onClick={() => setActiveScreenshotIdx(idx)}
+                            className={`relative aspect-[16/10] rounded-lg overflow-hidden border transition-all cursor-pointer ${
+                              idx === safeActiveIdx
+                                ? 'border-[#d4af37] ring-2 ring-[#d4af37]/40'
+                                : 'border-zinc-800 opacity-60 hover:opacity-100'
+                            }`}
+                          >
                             <img
-                              src={car.thumbnail}
-                              alt={car.name}
+                              src={imgUrl}
+                              alt={`Inventory thumbnail ${idx + 1}`}
                               referrerPolicy="no-referrer"
-                              onError={() =>
-                                setFailedImages((prev) => ({ ...prev, [`car:${car.key}`]: true }))
-                              }
                               className="w-full h-full object-cover"
                             />
-                          ) : (
-                            <div className="flex flex-col items-center justify-center text-zinc-700 gap-1">
-                              <Car className="w-7 h-7 stroke-[1.5]" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="p-3.5 space-y-1.5">
-                          <h4 className="text-sm font-semibold text-white truncate">{car.name}</h4>
-                          <p className="text-[11px] text-zinc-500 font-mono truncate">
-                            Engine {car.specs.engine} · Body {car.specs.body}
-                          </p>
-                        </div>
+                          </button>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>
@@ -1622,6 +1692,10 @@ export default function ClientStorePage() {
                         item.type === 'tool' && item.id === 'currency_edit'
                           ? tools.find((t) => t.id === 'currency_edit')
                           : undefined;
+                      const carInjectorTool =
+                        item.type === 'tool' && item.id === 'car_injector'
+                          ? tools.find((t) => t.id === 'car_injector')
+                          : undefined;
                       const profilePack =
                         item.type === 'profile_set'
                           ? profileSets.find((p) => p.label === item.id)
@@ -1657,10 +1731,19 @@ export default function ClientStorePage() {
                                 Change Package
                               </button>
                             )}
+                            {carInjectorTool && (
+                              <button
+                                type="button"
+                                onClick={() => openCarInjectorModal(carInjectorTool)}
+                                className="mt-1 text-[11px] font-medium text-[#d4af37] hover:text-[#e8c658] cursor-pointer"
+                              >
+                                Edit Selected Vehicles ({item.selected_cars?.length || 0})
+                              </button>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                          {item.type !== 'profile_set' && (
+                          {item.type !== 'profile_set' && item.id !== 'car_injector' && (
                             <div className="flex items-center border border-zinc-800 rounded-md bg-[#09090b]">
                               <button
                                 type="button"
@@ -2299,8 +2382,233 @@ export default function ClientStorePage() {
         </div>
       )}
 
+      {/* Custom Car Injection Vehicle Selector Modal */}
+      {carInjectorModalTool && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setCarInjectorModalTool(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[88vh] bg-[#111114] border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-4 sm:px-6 py-4 border-b border-zinc-800 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-xs text-[#d4af37] font-mono mb-1 flex items-center gap-1.5">
+                  <Car className="w-3.5 h-3.5" />
+                  <span>{carInjectorModalTool.name}</span>
+                </p>
+                <h3 className="font-serif text-lg sm:text-xl font-semibold text-white">
+                  Choose Vehicles to Inject
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Select the specific vehicles you want added directly into your CarX Street garage.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCarInjectorModalTool(null)}
+                className="w-9 h-9 rounded-lg border border-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                aria-label="Close vehicle selector"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Collection Filter & Search Bar */}
+            <div className="px-4 sm:px-6 py-3 border-b border-zinc-800/80 bg-[#0c0c0f] space-y-3">
+              {injectableSources.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setInjectionSourceFilter('all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      injectionSourceFilter === 'all'
+                        ? 'bg-[#d4af37] text-zinc-950'
+                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    All Collections ({injectableCars.length})
+                  </button>
+                  {injectableSources.map((src) => (
+                    <button
+                      key={src.label}
+                      type="button"
+                      onClick={() => setInjectionSourceFilter(src.label)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        injectionSourceFilter === src.label
+                          ? 'bg-[#d4af37] text-zinc-950'
+                          : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                      }`}
+                    >
+                      {src.display_name} ({src.car_count})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={injectionSearchQuery}
+                    onChange={(e) => setInjectionSearchQuery(e.target.value)}
+                    placeholder="Search car model or ID..."
+                    className="w-full pl-9 pr-3 py-1.5 bg-[#09090b] border border-zinc-800 rounded-lg text-xs text-white placeholder:text-zinc-500 outline-none focus:border-[#d4af37]/60"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={injectionMaxOut}
+                      onChange={(e) => setInjectionMaxOut(e.target.checked)}
+                      className="accent-[#d4af37] w-3.5 h-3.5 rounded cursor-pointer"
+                    />
+                    <span>Max Out Upgrades</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleSelectAllFilteredCars}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 cursor-pointer"
+                  >
+                    Select All Shown
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInjectionUids([])}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    Clear ({selectedInjectionUids.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Vehicle Grid */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              {loadingInjectableCars ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#d4af37]" />
+                  <p className="text-xs">Loading curated vehicle catalog...</p>
+                </div>
+              ) : filteredInjectableCars.length === 0 ? (
+                <div className="py-16 text-center text-sm text-zinc-500">
+                  No vehicles match your search filter.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {filteredInjectableCars.map((car) => {
+                    const isSelected = selectedInjectionUids.includes(car.uid);
+                    const imgFailed = failedImages[`inj:${car.uid}`];
+                    return (
+                      <button
+                        key={car.uid}
+                        type="button"
+                        onClick={() => toggleInjectionCarUid(car.uid)}
+                        className={`text-left rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#d4af37]/10 border-[#d4af37] ring-1 ring-[#d4af37]/40'
+                            : 'bg-[#0b0b0e] border-zinc-800/80 hover:border-zinc-700'
+                        }`}
+                      >
+                        <div className="aspect-[16/10] bg-zinc-950 relative flex items-center justify-center overflow-hidden">
+                          {car.thumbnail && !imgFailed ? (
+                            <img
+                              src={car.thumbnail}
+                              alt={car.name}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedImages((prev) => ({ ...prev, [`inj:${car.uid}`]: true }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex flex-col items-center justify-center text-zinc-700 gap-1">
+                              <Car className="w-7 h-7 stroke-[1.5]" />
+                              <span className="text-[10px] font-mono text-zinc-600">{car.descId}</span>
+                            </div>
+                          )}
+                          <div
+                            className={`absolute top-2.5 right-2.5 w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${
+                              isSelected
+                                ? 'bg-[#d4af37] border-[#d4af37] text-zinc-950'
+                                : 'bg-black/70 border-zinc-600 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </div>
+                        </div>
+                        <div className="p-3.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-sm font-semibold text-white truncate">{car.name}</h4>
+                            <span className="text-[10px] font-mono text-[#d4af37] shrink-0">
+                              #{car.key}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-500 truncate">{car.source_name}</p>
+                          <p className="text-[11px] text-zinc-400 font-mono truncate">
+                            Eng {car.specs.engine} · Body {car.specs.body} · Trans {car.specs.transmission}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 sm:px-6 py-4 border-t border-zinc-800 bg-[#0d0d10] flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-zinc-300">
+                Selected:{' '}
+                <strong className="font-mono text-[#d4af37] tabular-nums">
+                  {selectedInjectionUids.length}
+                </strong>{' '}
+                vehicle(s) ·{' '}
+                <strong className="font-mono text-white tabular-nums">
+                  {formatPrice(carInjectorModalTool.price)}
+                </strong>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setCarInjectorModalTool(null)}
+                  className="px-3 py-2 text-xs font-medium text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedInjectionUids.length === 0}
+                  onClick={() => handleConfirmCarInjector(false)}
+                  className="px-3.5 py-2 border border-zinc-700 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-200 hover:text-white text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add to Bag ({selectedInjectionUids.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedInjectionUids.length === 0}
+                  onClick={() => handleConfirmCarInjector(true)}
+                  className="px-4 py-2 bg-[#d4af37] hover:bg-[#e0bd4c] disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>
+                    Buy Now ({formatPrice(carInjectorModalTool.price)})
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Floating Messenger Help Button ( stays inside viewport and hides when a modal/drawer is open ) */}
-      {!bagOpen && !inspectedPack && !cloneModalPack && !currencyModalTool && (
+      {!bagOpen && !inspectedPack && !cloneModalPack && !currencyModalTool && !carInjectorModalTool && (
         <a
           href={supportUrl}
           target="_blank"

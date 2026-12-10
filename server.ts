@@ -1266,6 +1266,12 @@ interface StoreConfig {
   profile_sets: Record<string, StoreProfileSetControl>;
 }
 
+interface SelectedInjectionCar {
+  source_label: string;
+  key: string;
+  name?: string;
+}
+
 interface StoreOrderItem {
   type: "profile_set" | "tool";
   id: string;
@@ -1276,6 +1282,8 @@ interface StoreOrderItem {
   currency_package_id?: string;
   custom_silver?: number;
   custom_gold?: number;
+  selected_cars?: SelectedInjectionCar[];
+  max_out?: boolean;
 }
 
 interface StoreOrderAiVerification {
@@ -2854,6 +2862,174 @@ app.get("/api/store/profile-sets/:label/cars", async (req, res) => {
   }
 });
 
+// Public Storefront: Load all curated injectable vehicles across Profile Sets for Custom Car Injection
+app.get("/api/store/car-injection/catalog", async (req, res) => {
+  try {
+    const cfg = await loadStoreConfig();
+    if (!cfg.store_enabled) {
+      return res.status(403).json({ error: "Storefront is currently closed" });
+    }
+
+    const thumbMap: Record<string, string> = {};
+    const suffixThumbMap: Record<string, string> = {};
+    const recordThumb = (descIdStr?: string | null, url?: string | null) => {
+      if (!descIdStr || !url) return;
+      const norm = descIdStr.toLowerCase().trim();
+      thumbMap[norm] = url;
+      if (norm.includes(":")) {
+        const suffix = norm.split(":").slice(1).join(":").trim();
+        if (suffix && !suffixThumbMap[suffix]) suffixThumbMap[suffix] = url;
+      }
+    };
+    Object.values(localVehicleMetadata).forEach((m) => recordThumb(m.desc_id, m.thumbnail_url));
+    try {
+      const { data: metaList } = await supabaseAdmin.from("vehicle_metadata").select("desc_id, thumbnail_url");
+      (metaList || []).forEach((m) => recordThumb(m.desc_id, m.thumbnail_url));
+    } catch (_) {}
+
+    const resolveThumb = (keys: string[]) => {
+      for (const k of keys) {
+        const norm = k.toLowerCase();
+        if (thumbMap[norm]) return thumbMap[norm];
+      }
+      for (const k of keys) {
+        const norm = k.toLowerCase();
+        if (!norm.includes(":") && suffixThumbMap[norm]) return suffixThumbMap[norm];
+      }
+      return null;
+    };
+
+    const getStage = (tuning: Record<string, any>, cellIdx: string, partPrefix: string) => {
+      const cell = tuning[cellIdx];
+      const parts = cell?.stack?._lv?.value?.cells || cell?.stack?.lv?.value?.cells || cell?.stack?.value?.cells;
+      if (!parts) return "Stock";
+      let maxStage = 0;
+      Object.values(parts).forEach((p: any) => {
+        const id = p.stack?.id || "";
+        const match = id.match(new RegExp(`${partPrefix}_(\\d+)`));
+        if (match) maxStage = Math.max(maxStage, parseInt(match[1], 10));
+      });
+      return maxStage > 0 ? `Stage ${maxStage}` : "Stock";
+    };
+
+    const setRows = await getAvailableProfileSetRows();
+    const sources: Array<{ label: string; display_name: string; car_count: number }> = [];
+    const allCars: Array<{
+      uid: string;
+      source_label: string;
+      source_name: string;
+      key: string;
+      name: string;
+      descId: string;
+      thumbnail: string | null;
+      specs: { engine: string; body: string; transmission: string; suspension: string };
+    }> = [];
+
+    for (let idx = 0; idx < setRows.length; idx++) {
+      const setRow = setRows[idx];
+      const ctrl = getProfileSetControl(setRow.label, idx, setRow.description);
+      let sourceProfile = loadDefaultProfileSetAsset(setRow.label);
+      if (!sourceProfile && setRow.storage_path) {
+        try {
+          const { data: fileData, error: fileError } = await supabaseAdmin.storage
+            .from("profile-sets")
+            .download(setRow.storage_path);
+          if (!fileError && fileData) {
+            sourceProfile = JSON.parse(await fileData.text());
+          }
+        } catch (_) {}
+      }
+      if (!sourceProfile) continue;
+
+      const unwrapped = modifiers.unwrapProfilePayload(sourceProfile);
+      const resolvedSource = unwrapped.profile;
+      const bundledCarsMap = unwrapped.bundledCars;
+      let packCars: typeof allCars = [];
+
+      if (resolvedSource?.format === 2 && resolvedSource?.cars && !resolvedSource.cars.items) {
+        packCars = Object.entries<any>(resolvedSource.cars).map(([key, entry]) => {
+          const carBody = entry?.body || entry || {};
+          const descId = String(entry?.model || carBody.__desc_id || key);
+          const mappedName = carNamesMap[descId.toLowerCase()] || "";
+          const displayName =
+            carBody.name ||
+            carBody.custom_name ||
+            mappedName ||
+            descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
+          const tuning = carBody.tuning?.cells || {};
+          return {
+            uid: `${setRow.label}::${key}`,
+            source_label: setRow.label,
+            source_name: ctrl.display_name,
+            key,
+            name: displayName,
+            descId,
+            thumbnail: resolveThumb([`${setRow.label}:${key}`, `${setRow.label}:${descId}`, descId, key]),
+            specs: {
+              engine: getStage(tuning, "0", "engine"),
+              body: getStage(tuning, "1", "body"),
+              transmission: getStage(tuning, "2", "transmission"),
+              suspension: getStage(tuning, "3", "suspension"),
+            },
+          };
+        });
+      } else {
+        const carsDict = resolvedSource?.cars?.items || {};
+        packCars = Object.keys(carsDict).map((key) => {
+          const car = carsDict[key] || {};
+          let externalBody: any = null;
+          if (bundledCarsMap[key]) {
+            try {
+              externalBody = JSON.parse(bundledCarsMap[key]);
+            } catch (_) {}
+          }
+          const fullCar = externalBody || car;
+          const descId = String(fullCar.__desc_id || car.__desc_id || key);
+          const mappedName = carNamesMap[descId.toLowerCase()] || "";
+          const displayName =
+            fullCar.name ||
+            fullCar.custom_name ||
+            car.name ||
+            mappedName ||
+            descId.replace(/^car_/, "").replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
+          const tuning = fullCar.tuning?.cells || {};
+          return {
+            uid: `${setRow.label}::${key}`,
+            source_label: setRow.label,
+            source_name: ctrl.display_name,
+            key,
+            name: displayName,
+            descId,
+            thumbnail: resolveThumb([`${setRow.label}:${key}`, `${setRow.label}:${descId}`, descId, key]),
+            specs: {
+              engine: getStage(tuning, "0", "engine"),
+              body: getStage(tuning, "1", "body"),
+              transmission: getStage(tuning, "2", "transmission"),
+              suspension: getStage(tuning, "3", "suspension"),
+            },
+          };
+        });
+      }
+
+      if (packCars.length > 0) {
+        sources.push({
+          label: setRow.label,
+          display_name: ctrl.display_name,
+          car_count: packCars.length,
+        });
+        allCars.push(...packCars);
+      }
+    }
+
+    res.json({
+      sources,
+      cars: allCars,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to load injectable vehicle catalog" });
+  }
+});
+
 async function loadSourceProfileForLabel(label: string): Promise<any | null> {
   const baseAccounts = await loadBaseAccountsFromSupabase();
   const baseAcc = baseAccounts.find((a) => a.label === label || a.id === label);
@@ -3093,6 +3269,98 @@ async function fulfillStoreOrderOnCarXAccount(
             item: item.name,
             ok: true,
             message: `Cloned full profile & ${cloned.added.length} vehicle(s).`,
+          });
+          break;
+        }
+        case "car_injector": {
+          const selectedList = Array.isArray(item.selected_cars) ? item.selected_cars : [];
+          if (selectedList.length === 0) {
+            throw new Error("No vehicles were specified for Custom Car Injection.");
+          }
+
+          const bySource = new Map<string, string[]>();
+          for (const sel of selectedList) {
+            const srcLabel = String(sel.source_label || "fb_firstsetsp1").trim();
+            const carKey = String(sel.key || "").trim();
+            if (!srcLabel || !carKey) continue;
+            const list = bySource.get(srcLabel) || [];
+            list.push(carKey);
+            bySource.set(srcLabel, list);
+          }
+
+          const fallbackCatalogCars = getFallbackCatalogCars();
+          const entriesToInject: modifiers.CarEntryInput[] = [];
+
+          for (const [srcLabel, carKeys] of bySource.entries()) {
+            const sourceProfile = await loadSourceProfileForLabel(srcLabel);
+            if (!sourceProfile) continue;
+            const unwrappedSrc = modifiers.unwrapProfilePayload(sourceProfile);
+            const resolvedSrc = unwrappedSrc.profile;
+            const bundledCarsMap = unwrappedSrc.bundledCars;
+            const lookupByKey = new Map<string, modifiers.CarEntryInput>();
+
+            if (resolvedSrc?.format === 2 && resolvedSrc?.cars && !resolvedSrc.cars.items) {
+              for (const [key, entry] of Object.entries<any>(resolvedSrc.cars)) {
+                if (!entry || typeof entry !== "object") continue;
+                const model = String(entry.model || entry.body?.__desc_id || key);
+                const body = entry.body || entry;
+                const carEntry: modifiers.CarEntryInput = { model, body };
+                lookupByKey.set(key.toLowerCase(), carEntry);
+                lookupByKey.set(model.toLowerCase(), carEntry);
+                if (entry.source_car_id) lookupByKey.set(String(entry.source_car_id).toLowerCase(), carEntry);
+              }
+            } else if (resolvedSrc?.cars?.items) {
+              for (const [key, carObj] of Object.entries<any>(resolvedSrc.cars.items)) {
+                if (!carObj || typeof carObj !== "object") continue;
+                let body: any = carObj;
+                if (bundledCarsMap[key]) {
+                  try {
+                    body = JSON.parse(bundledCarsMap[key]);
+                  } catch (_) {}
+                }
+                const model = String(carObj.__desc_id || body?.__desc_id || key);
+                const isStubOnly = !body || Object.keys(body).every((k) => k === "__desc_id" || k === "id");
+                if (isStubOnly && fallbackCatalogCars?.[model]) {
+                  body = fallbackCatalogCars[model].body || fallbackCatalogCars[model];
+                }
+                const carEntry: modifiers.CarEntryInput = { model, body };
+                lookupByKey.set(key.toLowerCase(), carEntry);
+                lookupByKey.set(model.toLowerCase(), carEntry);
+                if (carObj.id) lookupByKey.set(String(carObj.id).toLowerCase(), carEntry);
+              }
+            }
+
+            for (const rawKey of carKeys) {
+              const matched = lookupByKey.get(rawKey.toLowerCase());
+              if (matched) entriesToInject.push(matched);
+            }
+          }
+
+          if (entriesToInject.length === 0) {
+            throw new Error("Could not resolve selected vehicle data from catalog.");
+          }
+
+          const existingStorage = await fetchCarsStorage(headers);
+          const resInject = modifiers.addCarsToExternalStorage(targetProfile, existingStorage, entriesToInject, {
+            skipOwned: false,
+            maxOut: Boolean(item.max_out),
+          });
+          if (resInject.added.length > 0) {
+            const carsToPush = [...resInject.migrated, ...resInject.added];
+            const pushRes = await pushAccountCars(
+              headers,
+              resInject.profile,
+              resInject.carsStorage,
+              revision,
+              carsToPush
+            );
+            targetProfile = resInject.profile;
+            revision = pushRes.revision;
+          }
+          steps.push({
+            item: item.name,
+            ok: true,
+            message: `Injected ${resInject.added.length} selected vehicle(s) to cloud garage.`,
           });
           break;
         }
@@ -3387,10 +3655,19 @@ app.post("/api/store/orders", async (req, res) => {
     }
 
     const setRows = await getAvailableProfileSetRows();
+    const baseAccounts = await loadBaseAccountsFromSupabase();
     const visibleSetsByLabel = new Map<string, StoreProfileSetControl>();
     setRows.forEach((row, idx) => {
       const ctrl = getProfileSetControl(row.label, idx, row.description);
       if (ctrl.store_visible) visibleSetsByLabel.set(row.label, ctrl);
+    });
+    baseAccounts.forEach((acc, idx) => {
+      if (acc.is_active === false) return;
+      const ctrl = getBaseAccountStoreControl(acc, idx);
+      if (ctrl.store_visible) {
+        visibleSetsByLabel.set(acc.label, ctrl);
+        visibleSetsByLabel.set(acc.id, ctrl);
+      }
     });
 
     const verifiedItems: StoreOrderItem[] = [];
@@ -3442,6 +3719,36 @@ app.post("/api/store/orders", async (req, res) => {
             currency_package_id: matchedPkg.id,
             custom_silver: matchedPkg.silver,
             custom_gold: matchedPkg.gold,
+          });
+        } else if (toolCtrl.id === "car_injector") {
+          const rawSelected = Array.isArray(rawItem?.selected_cars) ? rawItem.selected_cars : [];
+          const selectedCars: SelectedInjectionCar[] = rawSelected
+            .map((c: any) => ({
+              source_label: String(c?.source_label || "fb_firstsetsp1").trim(),
+              key: String(c?.key || "").trim(),
+              name: String(c?.name || "").trim().slice(0, 80),
+            }))
+            .filter((c: SelectedInjectionCar) => Boolean(c.source_label && c.key))
+            .slice(0, 120);
+          if (selectedCars.length === 0) {
+            return res.status(400).json({ error: "Please choose at least one vehicle for Custom Car Injection." });
+          }
+          const maxOut = Boolean(rawItem?.max_out);
+          const carPreview = selectedCars
+            .slice(0, 3)
+            .map((c) => c.name || c.key)
+            .join(", ");
+          const countLabel = `${selectedCars.length} Vehicle${selectedCars.length === 1 ? "" : "s"}${
+            carPreview ? `: ${carPreview}${selectedCars.length > 3 ? ` +${selectedCars.length - 3} more` : ""}` : ""
+          }${maxOut ? " · Maxed" : ""}`;
+          verifiedItems.push({
+            type: "tool",
+            id: toolCtrl.id,
+            name: `${toolCtrl.name} (${countLabel})`,
+            price: toolCtrl.price,
+            quantity: 1,
+            selected_cars: selectedCars,
+            max_out: maxOut,
           });
         } else {
           verifiedItems.push({
